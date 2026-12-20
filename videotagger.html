@@ -455,6 +455,8 @@
   .playlist .plList li { padding: 3px 4px; border-radius: 4px; cursor: pointer; }
   .playlist .plList li:hover { background: #343b48; }
   .playlist .plList li.cur { background: rgba(75, 139, 214, .3); font-weight: 600; }
+  .playlist .plList li.aus { opacity: .45; }
+  .playlist .plList li input { margin: 0 6px 0 0; vertical-align: middle; }
   .playlist .plTime { color: var(--muted); font-variant-numeric: tabular-nums; }
   .playlist details p { margin: 4px 0; }
   .schichtCharts { margin-top: 12px; }
@@ -977,6 +979,7 @@ const FEATURES = {
   torwartAnsicht:       'experiment', // Unterreiter „Torwart“: Karte, Fangquote je Zone/Schussart, Paradenarten, Gegentore
   steckbrief:           'experiment', // Spieler-Steckbrief (Klick auf den Namen), Druck/PDF eine A4-Seite je Spieler
   saison:               'experiment', // Hauptreiter „Saison β“: mehrere JSON-Sicherungen, Saisontabellen, Trends, Saison-Excel
+  highlights:           'experiment', // Szenenauswahl „Highlights“ mit Haken, ffmpeg-.bat wahlweise 9:16 (Hochformat)
 };
 
 // Spielfeld je Spielmodus in Metern (Regeln Floorball Deutschland/IFF). Länge und Breite sind pro Spiel
@@ -4112,7 +4115,7 @@ function handleKey(e) {
       e.preventDefault();
       if (e.repeat) return;
       if (k === 'escape') closePlaylist();
-      else playClip(Math.max(0, Math.min(playlist.clips.length - 1, playlist.idx + (k === 'n' ? 1 : -1))));
+      else playClip(naechsteSzene(playlist.idx, k === 'n' ? 1 : -1));
       return;
     }
     const vk = videoKey(e);
@@ -6580,6 +6583,7 @@ function renderStats() {
     h('button', { onclick: () => openPlaylist(`Alle Gegentore – ${pLabel2}`, goalItems('gegentor')) }, '▶ Alle Gegentore'),
     shooterSel,
     markSel,
+    feat('highlights') ? highlightAuswahl(range, pLabel2) : null,
     h('span', { class: 'hint' }, 'Tipp: Jede Zahl in den Tabellen ist anklickbar und spielt die zugehörigen Szenen ab.'));
 
   root.append(
@@ -6670,6 +6674,8 @@ function renderStats() {
 // Vorlauf/Nachlauf in Sekunden je Ereignistyp
 const CLIP_VN = { tor: [7, 3], gegentor: [7, 3], schuss: [5, 2], gegnerschuss: [5, 2], verlust: [4, 4], bully: [2, 6], kette: [2, 2], sonst: [4, 3],
   markierung: [8, 4] }; // Markierung: pro Szene änderbar
+// Highlights (Schalter highlights): Tore länger nachlaufen lassen (Jubel), alles andere wie CLIP_VN
+const CLIP_VN_HIGHLIGHT = { tor: [7, 4] };
 
 // Szenen-Bausteine („Belege“):
 //   { chain, mode: 'kette' | 'verlust' | 'schuss' }  Ballbesitzkette
@@ -6678,7 +6684,8 @@ const CLIP_VN = { tor: [7, 3], gegentor: [7, 3], schuss: [5, 2], gegnerschuss: [
 //   { span: [t0, t1], label }  Zeitraum (Einsatz, Schicht, Phase)
 //   { konter } Konter-Eintrag aus computeUmschalten
 function clipOf(item) {
-  const around = (t, kind, label) => ({ t0: t - CLIP_VN[kind][0], t1: t + CLIP_VN[kind][1], t, label });
+  const vn = kind => (item.hl && CLIP_VN_HIGHLIGHT[kind]) || CLIP_VN[kind];
+  const around = (t, kind, label) => ({ t0: t - vn(kind)[0], t1: t + vn(kind)[1], t, label });
   const evLabel = e => `${TYPES[e.typ].label} – ${describe(e)}`;
   if (item.span) return { t0: item.span[0], t1: item.span[1], t: item.span[0], label: item.label || 'Zeitraum' };
   if (item.konter) {
@@ -6694,8 +6701,8 @@ function clipOf(item) {
   }
   if (item.x) {
     const x = item.x;
-    if (x.ev.typ === 'ballbesitz') return clipOf({ chain: x.ev, mode: 'schuss' });
-    return clipOf({ ev: x.torEv || x.ev });
+    if (x.ev.typ === 'ballbesitz') return clipOf({ chain: x.ev, mode: 'schuss', hl: item.hl });
+    return clipOf({ ev: x.torEv || x.ev, hl: item.hl });
   }
   if (item.ev) {
     const e = item.ev;
@@ -6723,15 +6730,53 @@ function buildClips(items) {
   return out;
 }
 
-const playlist = { open: false, title: '', clips: [], idx: -1, auto: false };
+const playlist = { open: false, title: '', clips: [], idx: -1, auto: false, highlight: false, format: '16:9' };
 
-function openPlaylist(title, items) {
-  const clips = buildClips(items);
+// opts.highlight: Szenen per Haken ab-/zuwählbar (clip.an); Wiedergabe und Export nur gewählte Szenen
+function openPlaylist(title, items, opts = {}) {
+  const clips = buildClips(items).map(c => ({ ...c, an: true }));
   if (!clips.length) { notice('Zu dieser Zahl gibt es keine Szenen.'); return; }
-  Object.assign(playlist, { open: true, title, clips, idx: -1, auto: true });
+  Object.assign(playlist, { open: true, title, clips, idx: -1, auto: true, highlight: !!opts.highlight });
   renderPlaylist();
   layoutPlayer(); // Ein-Bildschirm-Modus: Video schwebt über der Playlist
-  playClip(0);
+  playClip(naechsteSzene(-1, 1));
+}
+const gewaehlteSzenen = () => playlist.clips.filter(c => c.an !== false);
+// nächste gewählte Szene in Richtung dir (abgewählte werden übersprungen); am Rand bleibt es bei der aktuellen
+function naechsteSzene(i, dir) {
+  for (let j = i + dir; j >= 0 && j < playlist.clips.length; j += dir) if (playlist.clips[j].an !== false) return j;
+  return Math.max(0, i);
+}
+
+// ---------- Highlights (Schalter highlights) ----------
+// Kategorien im gewählten Zeitraum; fehlt eine Datengrundlage, steht die Kategorie als „nicht erfasst“ in der Auswahl
+function highlightKategorien(range) {
+  const dl = datenlage();
+  const shots = annotateShots(shotList()).filter(s => inR(range, s.time));
+  const slot = s => s.geo && s.geo.zone === 'slot';
+  const evs = pred => events.filter(e => inR(range, e.time) && pred(e)).map(ev => ({ ev, hl: true }));
+  return [
+    { key: 'tore', label: 'Tore', items: evs(e => e.typ === 'tor') },
+    { key: 'penaltys', label: 'Penaltys', items: evs(e => e.typ === 'penalty') },
+    { key: 'slot', label: 'Eigene Schüsse aus dem Slot', fehlt: !dl.orte ? 'Schussorte' : null,
+      items: shots.filter(s => s.team === 'ulm' && s.erg !== 'tor' && slot(s)).map(s => ({ x: s.x, hl: true })) },
+    { key: 'paraden', label: 'Paraden „gefangen“ aus dem Slot',
+      fehlt: !dl.orte ? 'Schussorte' : !dl.gegnerErgebnisse ? 'Ergebnis der Gegnerschüsse' : !feat('paradenAuto') || !dl.d2 ? 'Paradenarten' : null,
+      items: shots.filter(s => s.team === 'gegner' && s.erg === 'gehalten' && s.parade === 'gefangen' && slot(s)).map(s => ({ x: s.x, hl: true })) },
+    { key: 'social', label: 'Markierungen „Social Media“', fehlt: !feat('markierungen') ? 'Markierungen' : null,
+      items: evs(e => e.typ === 'markierung' && e.kategorie === 'social') },
+  ].map(k => k.fehlt ? { ...k, items: [] } : k);
+}
+function highlightAuswahl(range, pLabel2) {
+  const K = highlightKategorien(range);
+  const alle = K.flatMap(k => k.items);
+  return selectEl([['', `Highlights${expMark('highlights')} (${buildClips(alle).length}) …`], ['*', `Alle Highlights (${buildClips(alle).length} Szenen)`],
+    ...K.map(k => [k.key, k.fehlt ? `${k.label}: nicht erfasst (${k.fehlt})` : `${k.label} (${k.items.length})`])], '', v => {
+    if (!v) return;
+    const k = K.find(x => x.key === v);
+    if (k && k.fehlt) { notice(`${k.label}: nicht erfasst – ${k.fehlt} fehlen in diesem Spiel.`); renderStats(); return; }
+    openPlaylist(`Highlights${k ? ' – ' + k.label : ''} – ${pLabel2}`, k ? k.items : alle, { highlight: true });
+  });
 }
 
 function playClip(i) {
@@ -6757,7 +6802,8 @@ function playlistTick() {
   if (!playlist.open || !playlist.auto || !isPlaying()) return;
   const c = playlist.clips[playlist.idx];
   if (c && getTime() >= c.t1) {
-    if (playlist.idx + 1 < playlist.clips.length) playClip(playlist.idx + 1);
+    const n = naechsteSzene(playlist.idx, 1);
+    if (n > playlist.idx) playClip(n);
     else { pause(); playlist.auto = false; flash('Playlist zu Ende'); renderPlaylist(); }
   }
 }
@@ -6767,25 +6813,36 @@ function renderPlaylist() {
   if (!playlist.open) { if (p) p.remove(); return; }
   if (!p) { p = h('div', { id: 'playlistPanel', class: 'playlist' }); document.body.append(p); }
   p.textContent = '';
-  const total = playlist.clips.reduce((s, c) => s + (c.t1 - c.t0), 0);
+  const total = gewaehlteSzenen().reduce((s, c) => s + (c.t1 - c.t0), 0);
+  const hl = playlist.highlight || feat('highlights');
   p.append(
     h('div', { class: 'plHead' }, h('strong', null, '▶ ' + playlist.title + expMark('playlist')), h('span', { class: 'spacer' }),
       h('button', { class: 'icon', title: 'Schließen (Esc)', onclick: closePlaylist }, '✕')),
-    h('div', { class: 'hint' }, `${playlist.clips.length} Szene(n), zusammen ${fmtTime(total)}`),
+    h('div', { class: 'hint' }, playlist.highlight ? `${gewaehlteSzenen().length} von ${playlist.clips.length} Szenen gewählt, zusammen ${fmtTime(total)} · Haken: Szene in Wiedergabe und Export`
+      : `${playlist.clips.length} Szene(n), zusammen ${fmtTime(total)}`),
     h('div', { class: 'plCtrl' },
-      h('button', { title: 'vorherige Szene (V)', onclick: () => playClip(Math.max(0, playlist.idx - 1)) }, h('kbd', null, 'V'), '◀'),
+      h('button', { title: 'vorherige Szene (V)', onclick: () => playClip(naechsteSzene(playlist.idx, -1)) }, h('kbd', null, 'V'), '◀'),
       h('button', { title: 'Pause/Weiter (Leertaste)', onclick: togglePlay }, '⏯'),
-      h('button', { title: 'nächste Szene (N)', onclick: () => playClip(Math.min(playlist.clips.length - 1, playlist.idx + 1)) }, '▶', h('kbd', null, 'N')),
+      h('button', { title: 'nächste Szene (N)', onclick: () => playClip(naechsteSzene(playlist.idx, 1)) }, '▶', h('kbd', null, 'N')),
       h('span', { class: 'spacer' }),
+      hl ? selectEl([['16:9', '16:9 quer'], ['9:16', '9:16 hoch']], playlist.format, v => { playlist.format = v; })
+        : null,
       h('button', { onclick: exportPlaylistCsv, title: 'Schnittliste als CSV (Start, Ende, Beschreibung)' }, 'CSV'),
       h('button', { onclick: exportPlaylistBat, title: 'Batch-Datei für ffmpeg: schneidet die Szenen und fügt sie zusammen' }, 'ffmpeg .bat')),
     h('ol', { class: 'plList' }, playlist.clips.map((c, i) => h('li', {
-      class: i === playlist.idx ? 'cur' : null, onclick: () => playClip(i), title: c.labels.join('\n') },
+      class: (i === playlist.idx ? 'cur' : '') + (c.an === false ? ' aus' : '') || null, onclick: () => playClip(i), title: c.labels.join('\n') },
+      playlist.highlight ? h('input', { type: 'checkbox', checked: c.an !== false, title: 'Szene in Wiedergabe und Export',
+        onclick: e => e.stopPropagation(), onchange: e => { c.an = e.target.checked; renderPlaylist(); } }) : null,
       h('span', { class: 'plTime' }, `${fmtTime(c.t0)}–${fmtTime(c.t1)}`), ' ', c.labels[0] + (c.labels.length > 1 ? ` (+${c.labels.length - 1})` : '')))),
     h('details', { class: 'hint' }, h('summary', null, 'Szenen als Video schneiden (ffmpeg)'),
       h('p', null, '1. ffmpeg installieren, z. B. in der Eingabeaufforderung: winget install Gyan.FFmpeg (oder von ffmpeg.org).'),
       h('p', null, '2. „ffmpeg .bat“ herunterladen und in den Ordner des Spielvideos legen.'),
-      h('p', null, '3. Doppelklick auf die .bat – sie schneidet jede Szene genau (neu kodiert) und fügt alle zu einer MP4-Datei zusammen.')));
+      h('p', null, '3. Doppelklick auf die .bat – sie schneidet jede Szene genau (neu kodiert) und fügt alle zu einer MP4-Datei zusammen.'),
+      hl ? h('p', null, 'Format' + expMark('highlights') + ': „16:9 quer“ wie das Spielvideo (YouTube, Feed). „9:16 hoch“ für Instagram-Reels und Storys: ' +
+        'das ganze Bild steht mittig, oben und unten füllt eine vergrößerte, unscharfe Kopie – nichts wird abgeschnitten.') : null,
+      hl ? h('p', null, 'Für Instagram: Highlights wählen, unpassende Szenen abhaken, „9:16 hoch“ einstellen, .bat herunterladen und ausführen. ' +
+        'Die fertige MP4 (Name endet auf _9x16) aufs Handy übertragen (z. B. Cloud, Kabel, AirDrop) und in Instagram als Reel hochladen. ' +
+        'Kurz halten: wenige starke Szenen wirken besser als ein langer Zusammenschnitt.') : null));
   const cur = p.querySelector('li.cur');
   if (cur) cur.scrollIntoView({ block: 'nearest' });
 }
@@ -6802,19 +6859,25 @@ function downloadText(name, text, type) {
 function exportPlaylistCsv() {
   const sec = t => t.toFixed(1).replace('.', ',');
   const lines = ['Nr;Start;Ende;Start (s);Ende (s);Dauer (s);Beschreibung',
-    ...playlist.clips.map((c, i) => [i + 1, fmtTime(c.t0, true), fmtTime(c.t1, true), sec(c.t0), sec(c.t1), sec(c.t1 - c.t0),
+    ...gewaehlteSzenen().map((c, i) => [i + 1, fmtTime(c.t0, true), fmtTime(c.t1, true), sec(c.t0), sec(c.t1), sec(c.t1 - c.t0),
       '"' + c.labels.join(' | ').replace(/"/g, '""') + '"'].join(';'))];
   downloadText(`Szenen_${fileSafe(playlist.title)}.csv`, '﻿' + lines.join('\r\n'), 'text/csv');
 }
 
+// 9:16 (Hochformat): Hintergrund = Bild auf 1080×1920 vergrößert, beschnitten und unscharf; davor das ganze Bild in voller Breite mittig
+const FFMPEG_HOCH = '-filter_complex "[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:2[bgb];' +
+  '[fg]scale=1080:-2[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1[v]" -map "[v]" -map 0:a?';
 function exportPlaylistBat() {
   const video = (game.video && game.video.name) || 'video.mp4';
-  const out = `Szenen_${fileSafe(game.gegner || 'Spiel')}_${fileSafe(playlist.title)}.mp4`;
+  const hoch = feat('highlights') && playlist.format === '9:16';
+  const clips = gewaehlteSzenen();
+  if (!clips.length) { notice('Keine Szene gewählt.', 'warn'); return; }
+  const out = `Szenen_${fileSafe(game.gegner || 'Spiel')}_${fileSafe(playlist.title)}${hoch ? '_9x16' : ''}.mp4`;
   const esc = s => String(s).replace(/%/g, '%%');
   const lines = [
     '@echo off', 'chcp 65001 >nul', 'setlocal',
     'rem Szenen-Schnitt aus dem VfB Ulm Video-Tagger',
-    `rem Playlist: ${esc(playlist.title)} (${playlist.clips.length} Szenen)`,
+    `rem Playlist: ${esc(playlist.title)} (${clips.length} Szenen${hoch ? ', Hochformat 9:16' : ''})`,
     'rem Voraussetzung: ffmpeg ist installiert (z. B. "winget install Gyan.FFmpeg").',
     'rem Diese Datei in den Ordner des Spielvideos legen und doppelklicken.',
     `set "VIDEO=${esc(video)}"`, `set "AUSGABE=${esc(out)}"`, 'set "TMPDIR=%~dp0szenen_tmp"',
@@ -6823,17 +6886,17 @@ function exportPlaylistBat() {
     'if not exist "%VIDEO%" (echo Video "%VIDEO%" nicht gefunden. Datei in den Videoordner legen oder VIDEO anpassen. & pause & exit /b 1)',
     'if exist "%TMPDIR%" rmdir /s /q "%TMPDIR%"', 'mkdir "%TMPDIR%"', 'type nul > "%TMPDIR%\\liste.txt"',
   ];
-  playlist.clips.forEach((c, i) => {
+  clips.forEach((c, i) => {
     const n = String(i + 1).padStart(3, '0');
     lines.push(`rem Szene ${i + 1}: ${fmtTime(c.t0)}-${fmtTime(c.t1)} ${esc(c.labels[0]).replace(/[&|<>^]/g, ' ')}`);
-    lines.push(`ffmpeg -hide_banner -loglevel error -y -ss ${c.t0.toFixed(2)} -i "%VIDEO%" -t ${(c.t1 - c.t0).toFixed(2)} ` +
+    lines.push(`ffmpeg -hide_banner -loglevel error -y -ss ${c.t0.toFixed(2)} -i "%VIDEO%" -t ${(c.t1 - c.t0).toFixed(2)} ${hoch ? FFMPEG_HOCH + ' ' : ''}` +
       `-c:v libx264 -preset veryfast -crf 20 -c:a aac -b:a 160k "%TMPDIR%\\szene_${n}.mp4" || goto fehler`);
     lines.push(`echo file 'szene_${n}.mp4'>> "%TMPDIR%\\liste.txt"`);
   });
   lines.push('ffmpeg -hide_banner -loglevel error -y -f concat -safe 0 -i "%TMPDIR%\\liste.txt" -c copy "%AUSGABE%" || goto fehler',
     'rmdir /s /q "%TMPDIR%"', 'echo Fertig: %AUSGABE%', 'pause', 'exit /b 0',
     ':fehler', 'echo Fehler beim Schneiden. Details siehe oben.', 'pause', 'exit /b 1');
-  downloadText(`Szenen_${fileSafe(playlist.title)}.bat`, lines.join('\r\n') + '\r\n', 'application/octet-stream');
+  downloadText(`Szenen_${fileSafe(playlist.title)}${hoch ? '_9x16' : ''}.bat`, lines.join('\r\n') + '\r\n', 'application/octet-stream');
 }
 
 // ---------- Belege (Szenen) zu den Zahlen der Auswertung ----------
