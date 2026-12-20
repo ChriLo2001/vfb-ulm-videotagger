@@ -29,6 +29,10 @@ Es wird nichts installiert und nichts hochgeladen. Video und Daten bleiben auf d
 - [Auswertung](#auswertung)
 - [Nur gleiche Stärke auswerten](#nur-gleiche-stärke-auswerten)
 - [Szenen abspielen und Clips exportieren](#szenen-abspielen-und-clips-exportieren)
+- [Grafiken (β)](#grafiken-β)
+- [Spieler-Steckbrief (β)](#spieler-steckbrief-β)
+- [Saison (β)](#saison-β)
+- [Highlights für Social Media (β)](#highlights-für-social-media-β)
 - [Export und Sicherung](#export-und-sicherung)
 - [Regeln für saubere Daten](#regeln-für-saubere-daten)
 - [Datenschutz](#datenschutz)
@@ -349,6 +353,72 @@ Jede Playlist lässt sich exportieren:
 - als **CSV-Schnittliste** (Start, Ende, Beschreibung)
 - als **.bat-Datei für ffmpeg**, die die Szenen aus dem Video schneidet und zu einem Clip
   zusammenfügt. Die .bat und das Video müssen im selben Ordner liegen.
+
+## Grafiken (β)
+
+(β, nur im Experimentmodus) Unterreiter **Grafiken** und **Torwart** in der Auswertung. Alle
+Grafiken entstehen aus den vorhandenen Daten – es gibt nichts zusätzlich zu erfassen. Sie folgen
+der Drittel-Auswahl und dem Situationsfilter; ein Klick auf eine Fläche spielt die Szenen.
+VfB ist immer blau und durchgezogen, der Gegner orange und gestrichelt.
+
+- **Spielverlauf:** Schussversuche beider Teams über die Zeit, Tore mit Spielstand, Über- und
+  Unterzahl im Hintergrund, darunter die Reihe auf dem Feld (Blockmodell: Verteidigung und
+  Angriff). Wahlweise Videozeit oder geschätzte Spielzeit, optional Ballbesitz gleitend.
+- **Schicht-Zeitleiste:** jede Schicht jedes Spielers als Balken, Pausen in der Rotation
+  schraffiert. Dazu **Schichtlänge vs. Ergebnis**: lohnen sich lange Schichten?
+- **Ballbesitz-Fluss:** Wie starten unsere Ketten, wie viele Pässe folgen, wie enden sie – und
+  wie oft führt welcher Start zu einem Schuss.
+- **Duo-Matrix:** CF %, Plus/Minus, gemeinsame Zeit oder Pässe für jedes Spielerpaar.
+- **Torwart:** Karte der Schüsse aufs Tor mit Paradenart, Fangquote je Zone und Schussart,
+  Gegentore.
+
+Im Excel (Experimentmodus) stehen die Grafiken als Bilder im Blatt **Grafiken**, je Block eine
+Seite A4 quer mit kurzer Legende.
+
+## Spieler-Steckbrief (β)
+
+(β) Ein Klick auf einen Namen in der Spielertabelle öffnet eine Seite pro Spieler: Position,
+Reihe bzw. Einheit, Eiszeit und Einsätze, die wichtigsten Werte als Kacheln, eigene Schusskarte,
+liebste Passpartner, Eiszeit und CF % je Drittel und eine Liste seiner Szenen zum Anklicken.
+**Drucken / PDF** gibt eine A4-Seite aus; **Alle Steckbriefe drucken** (in der Übersicht) eine
+Seite pro Spieler – zum Verteilen nach dem Spiel. Als PDF speichern geht über den Druckdialog
+des Browsers („Als PDF speichern“).
+
+## Saison (β)
+
+(β) Hauptreiter **Saison**: mehrere Spiele gemeinsam auswerten.
+
+1. **Spiele hinzufügen …** und die JSON-Sicherungen der Spiele wählen (mehrere auf einmal).
+2. Die Saisonansicht zeigt „Spiele mit Daten“, eine Spieler- und eine Reihen-Saisontabelle,
+   Trends von Spiel zu Spiel, Saison-Schusskarten und die Saison-Duo-Matrix.
+3. **Excel exportieren (Saison)** schreibt `VfB_Ulm_Saison_<Datum>_experiment.xlsx` mit allen
+   Tabellen, einem Langformat (eine Zeile je Spieler und Spiel) und den Grafiken.
+
+Gut zu wissen:
+- Das gerade erfasste Spiel bleibt unberührt.
+- **Saisondaten liegen nur in diesem Browser – regelmäßig „Saison exportieren“.** Die Datei
+  enthält alle Saisonspiele und die Spielerzuordnung; mit „Saison importieren“ kommt alles
+  zurück (auch auf einem anderen Rechner).
+- Spieler werden über die Kader-ID bzw. Nummer + Name zugeordnet. Unklare Fälle (gleiche Nummer,
+  anderer Name) erscheinen unter „Spielerzuordnung prüfen“.
+- Werte aus Durchgang 2 (Pässe, Ballbilanz …) zählen nur aus Spielen mit Durchgang 2; „/10“
+  bezieht sich dann nur auf die Zeit in diesen Spielen.
+- Reihen werden nur zusammengefasst, wenn alle Spiele dasselbe Reihenmodell und dieselben
+  Einheitennamen haben; sonst je Spiel. Großfeld und Kleinfeld werden nie gemischt.
+- Der Situationsfilter gilt auch hier.
+
+## Highlights für Social Media (β)
+
+(β) In der Schnellauswahl der Szenen steht **Highlights**: Tore, Penaltys, eigene Schüsse aus dem
+Slot, gefangene Paraden aus dem Slot und Markierungen der Kategorie „Social Media“. Was nicht
+erfasst ist (z. B. ohne Schussorte), steht als „nicht erfasst“ in der Auswahl.
+
+1. Highlights öffnen und unpassende Szenen **abhaken** (Tore laufen 7 s vor und 4 s nach).
+2. Format wählen: **16:9 quer** (wie das Video) oder **9:16 hoch** für Instagram-Reels und Storys.
+   Im Hochformat steht das ganze Bild mittig, oben und unten füllt ein unscharfer, vergrößerter
+   Hintergrund – nichts wird abgeschnitten.
+3. **ffmpeg .bat** herunterladen, in den Videoordner legen und doppelklicken. Die fertige MP4
+   (bei Hochformat mit `_9x16` im Namen) aufs Handy übertragen und in Instagram hochladen.
 
 ## Export und Sicherung
 

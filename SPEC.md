@@ -128,6 +128,14 @@ Spezifikation hin (insbesondere Zwei-Fenster-Prinzip unter file://).
 | `paradenAuto` | Experiment | Paradenarten automatisch (Tabelle „Paradenarten β“ in der Schusskarte, Spalten in der Tabelle „Torhüter β“, Excel-Spalte „Nach der Parade“) |
 | `reihenmodelle` | Experiment | Auswertungen zu den Reihenmodellen: Tabelle „6er-Gruppen: Besetzungen β“ und Spalte „Pausen in der Rotation“; Kombinationsmatrix V × A (Bildschirm und Excel-Blatt „Kombinationen“). Die Erfassung (6er-Gruppen, Blöcke) und die Einheiten-Zeilen im Reihenvergleich sind Standard |
 | `situationsfilter` | Experiment | Auswertung „Situation: Alle / 5 gegen 5 / Überzahl / Unterzahl“ (wirkt auf alle Tabellen und den Excel-Export) und Plausibilitätscheck „Strafe aktiv, aber keine ÜZ/UZ-Reihe auf dem Feld?“ |
+| `spielverlauf` | Experiment | Unterreiter „Grafiken β“: Spielverlauf (kumulierte Schussversuche, Tore, Situation, Reihe auf dem Feld, optional Ballbesitz gleitend); Excel-Blatt „Grafiken“ |
+| `schichtGrafik` | Experiment | Grafiken: Schicht-Zeitleiste und „Schichtlänge vs. Ergebnis“ |
+| `ballbesitzFluss` | Experiment | Grafiken: Ballbesitz-Fluss (Sankey Start → Pässe → Ende) mit Schussquote je Start |
+| `duoMatrix` | Experiment | Grafiken: Duo-Matrix (CF %, Plus/Minus, Zeit, Pässe) |
+| `torwartAnsicht` | Experiment | Unterreiter „Torwart β“: Karte mit Paradenarten, Fangquote je Zone und Schussart, Gegentore |
+| `steckbrief` | Experiment | Klick auf den Namen in der Spielertabelle: Spieler-Steckbrief; Druck/PDF eine A4-Hochseite je Spieler |
+| `saison` | Experiment | Hauptreiter „Saison β“: mehrere Spiele, Saisontabellen, Trends, Saison-Schusskarten, Saison-Duo-Matrix, Saison-Excel |
+| `highlights` | Experiment | Szenenauswahl „Highlights“ mit Haken je Szene; ffmpeg-.bat wahlweise 16:9 oder 9:16 (Hochformat); Instagram-Hinweis |
 
 Ebenfalls im Standard (harmlos, ohne Schalter): Bully-Warntext „kein
 Bullyspieler“; Ein-Bildschirm-Modus (unabhängig vom Betriebsmodus).
@@ -743,6 +751,132 @@ wie bisher. Der Filter wirkt auf alles, genau wie die Drittel-Auswahl:
     (gefiltert wie die Karte, auch ohne Ort).
 14. (Experiment, `paradenAuto`) Tabelle „Paradenarten β“ in der Schusskarte
     und Spalten je Paradenart in der Tabelle „Torhüter β“.
+
+## Grafiken, Steckbrief, Saison und Highlights (Update C, Experiment)
+Grundregeln: keine neue Eingabe, alles aus vorhandenen Daten. Jede Grafik
+hat einen eigenen Schalter (siehe Modus-Tabelle); im Standardmodus gibt
+es keine neuen Reiter, Blätter oder Grafiken. Fehlen Daten, steht „nicht
+erfasst“ statt 0. Bildschirm und Excel nutzen dieselbe Zeichenschicht
+(Canvas; Excel als PNG in doppelter Auflösung, heller Druckstil). Farben:
+VfB blau und durchgezogen, Gegner orange und gestrichelt – nie nur über
+die Farbe unterschieden. Klick auf eine Fläche spielt die Szenen
+(Playlist). Filter: Drittel, Reihe/Einheit und der zentrale
+Situationsfilter (keine eigenen Situationsfilter in den Grafiken).
+„Reihe“ meint überall Reihe bzw. Einheit (Blockmodell).
+
+### Spielverlauf (`spielverlauf`)
+- Kumulierte Schussversuche (wie Corsi: eigene Schüsse aus Durchgang 2
+  bzw. Tore aus Durchgang 1, Gegnerschüsse und Gegentore ohne Dublette;
+  ohne Penaltys) über die Zeit. Endstand = CF/CA gesamt (HD-MA 42 : 46).
+- Tore als Punkt mit Spielstand, Penalty-Tore als Raute; Hintergrund
+  Überzahl/Unterzahl, Unterbrechungen schraffiert; Band unten: Reihe auf
+  dem Feld (Blockmodell: zwei Bänder V und A; 6er-Gruppe im Tooltip
+  „Reihe 1 ohne #X“).
+- Zeitachse: Videozeit oder geschätzte Spielzeit (Drittelfaktor, ohne
+  Unterbrechungen). Optional Ballbesitzanteil gleitend
+  (`KZ.BB_FENSTER_S` = 180 s, nur mit Durchgang 2).
+- Situationsfilter: nur Schüsse dieser Situation zählen, die übrige Zeit
+  ist ausgegraut.
+
+### Schicht-Zeitleiste und Schichtlänge vs. Ergebnis (`schichtGrafik`)
+- Zeitleiste: eine Zeile je Feldspieler, gruppiert nach Hauptreihe (meiste
+  Eiszeit); Balken = Schicht in der Farbe der Reihe, dicker Rahmen =
+  länger als `KZ.SCHICHTPHASEN_S[1]`; schraffiert = Pause in der Rotation
+  (6er-Gruppe); + Tor / − Gegentor auf dem Feld. Rechts Eiszeit und
+  Einsätze = Spielertabelle (Summenprobe).
+- Punktwolke: jede Schicht aus „Schichtverlauf“ ein Punkt (x = Länge,
+  y = eigene minus Gegner-Schussversuche), Mittelwert je Schichtphase.
+  Blockmodell „Alle“: V-Einheiten und Sonderreihen.
+
+### Ballbesitz-Fluss (`ballbesitzFluss`)
+- Sankey über alle eigenen Ketten aus Durchgang 2: Start (Ballgewinn,
+  loser Ball, Bully, Freischlag, Torwart, ohne) → Anzahl Pässe (0, 1–2,
+  3–4, 5+) → Ende (Tor, Schuss aufs Tor, geblockt, vorbei, Fehlpass,
+  Ballverlust, weggeschlagen, Unterbrechung, offen). Breite = Anzahl
+  Ketten. Daneben Tabelle „Schussquote je Start“.
+- Kette zählt zu Drittel/Situation ihres Beginns, Reihe = Reihe beim
+  ersten Kontakt. Summen = Anzahl Ketten und Kettenenden der Tabellen
+  (HD-MA 153 Ketten).
+
+### Duo-Matrix (`duoMatrix`)
+- Werte aus der Duo-Tabelle (Paare ab `KZ.DUO_MIN_S`, gleiche Stärke bzw.
+  gewählte Situation): CF %, Plus/Minus (Tore mit beiden auf dem Feld,
+  ohne Penaltys), gemeinsame Zeit, Pässe zwischen beiden. Sortiert nach
+  Reihe bzw. Einheit (Blockmodell: V1 … dann A1 …).
+
+### Torwart-Ansicht (`torwartAnsicht`)
+- Je Torhüter nur Gegnerschüsse, während er im Tor stand: Karte der
+  Schüsse aufs Tor mit Paradenart (Buchstabe), Fangquote je Zone und
+  Schussart, Paradenarten, Liste der Gegentore. Fangquote = gehalten ÷
+  aufs Tor wie Tabelle „Torhüter“.
+
+### Spieler-Steckbrief (`steckbrief`)
+- Klick auf den Namen öffnet den Steckbrief: Kopf (Positionen, Reihe(n)
+  bzw. Einheit(en), Eiszeit, Einsätze, Ø Schicht, Pausen in der Rotation
+  bei 6er-Gruppen), Kacheln aus derselben Zeile wie die Spielertabelle,
+  eigene Schusskarte, Top-5-Passpartner, Eiszeit und CF % je Drittel,
+  Szenenliste.
+- „Drucken / PDF“ bzw. „Alle drucken“ über den Browser-Druck: eigener
+  Druckbereich, hell, eine A4-Hochseite je Spieler.
+
+### Saison (`saison`)
+- Hauptreiter „Saison β“. Spiele = JSON-Sicherungen (mehrere auf einmal)
+  oder ein Saison-Export. Spieldaten in IndexedDB, Liste und
+  Spielerzuordnung in localStorage. „Saison exportieren“ schreibt alle
+  Saisonspiele und die Zuordnung in eine JSON-Datei, „Saison importieren“
+  liest sie wieder (gleiche Spiel-ID wird ersetzt). Hinweis in der
+  Ansicht: „Saisondaten liegen nur in diesem Browser – regelmäßig
+  exportieren.“ Speicherfehler (voll, privater Modus) werden gemeldet; die
+  Saison gilt dann bis zum Neuladen.
+- Berechnung: Jedes Spiel wird mit derselben Logik wie die
+  Einzelauswertung gerechnet. `mitSpiel()` setzt `game`/`events`
+  vorübergehend auf das Saisonspiel; solange sind alle Schreibzugriffe für
+  das aktuelle Spiel (Autosave, Sitzung, Vorlagen, Änderungs-Hook) und jedes
+  Rendern der Erfassung/des Overlays gesperrt; Wiederherstellen in
+  `finally`, auch bei einem Fehler. Ein Spiel mit Fehler erscheint als
+  „nicht berechnet“, die übrigen werden gezeigt.
+- Großfeld und Kleinfeld nie gemischt (Umschalter, wenn beide vorkommen).
+  Der zentrale Situationsfilter gilt auch hier (Überschrift und
+  Dateizusatz wie in der Einzelauswertung).
+- Spielerzuordnung: 1. gleiche Kader-ID, 2. gleiche Rückennummer und
+  gleicher Name, sonst eigener Spieler. Gleiche Nummer mit anderem Namen
+  oder gleicher Name mit anderer Nummer erscheint unter „Spielerzuordnung
+  prüfen“ („gleicher Spieler wie …“); die Wahl wird pro Gerät gemerkt und
+  mit exportiert.
+- „Spiele mit Daten“: je Spiel Ergebnis, Schüsse, CF %, Pass %,
+  Ballbesitz und Datenlage (D2 = Ballbesitzketten, Erg. = Ergebnis der
+  Gegnerschüsse, Ort = Schussorte).
+- Spieler-Saisontabelle: Summen über alle Spiele, unabhängig vom
+  Reihenmodell; Quoten aus den Summen. Werte aus Durchgang 2 nur aus
+  Spielen mit Durchgang 2, Blocks nur aus Spielen mit Ergebnis der
+  Gegnerschüsse; „/10“ bezieht sich nur auf die Zeit in diesen Spielen
+  (Basis wie in der Einzelauswertung: Eiszeit bzw. geschätzte Spielzeit).
+- Reihen-Saisontabelle nur über Spiele mit gleichem Reihenmodell und
+  gleichen Einheitennamen; sonst Reihen bzw. Einheiten je Spiel.
+- Trends: ein Punkt je Spiel (chronologisch), je Spieler oder je Reihe;
+  grau bei n < 5, Lücke bei „nicht erfasst“. Saison-Schusskarten (alle,
+  je Reihe, je Spieler) aus Spielen mit Schussorten. Saison-Duo-Matrix:
+  Summen je Paar, Mindestzeit `KZ.DUO_MIN_S` auf die Saisonsumme.
+- Excel `VfB_Ulm_Saison_<Datum>_experiment.xlsx` (mit `_GF`/`_KF`, wenn
+  beide vorkommen, und Situationszusatz): Spiele mit Daten, Spieler
+  Saison, Reihen Saison, Langformat (je Spiel eine Zeile pro Spieler),
+  Grafiken (Saison-Schusskarten, Duo-Matrix).
+
+### Highlights für Social Media (`highlights`)
+- Szenenauswahl „Highlights“: Tore, Penaltys, eigene Schüsse aus dem Slot,
+  Paraden „gefangen“ bei Gegnerschüssen aus dem Slot, Markierungen
+  „Social Media“. Fehlt die Grundlage (Schussorte, Ergebnis der
+  Gegnerschüsse, Paradenarten, Markierungen), steht die Kategorie mit
+  „nicht erfasst“ in der Auswahl. Reihenfolge chronologisch,
+  überlappende Szenen zusammengefasst; je Szene ein Haken (abgewählte
+  Szenen fehlen in Wiedergabe, CSV und .bat).
+- Vorlauf/Nachlauf: Tor 7 s / 4 s (`CLIP_VN_HIGHLIGHT`), alle anderen wie
+  `CLIP_VN`.
+- ffmpeg-.bat mit Formatwahl: 16:9 wie bisher oder 9:16 Hochformat
+  (1080 × 1920): Hintergrund = Bild vergrößert, beschnitten und unscharf
+  (`boxblur`), davor das ganze Bild in voller Breite mittig – nichts wird
+  abgeschnitten. Dateiname mit `_9x16`. Kurzanleitung für Instagram im
+  Playlist-Bereich.
 
 ## Entscheidungen (geklärt nach Plan-Review)
 - Startart: file:// per Doppelklick.
@@ -1407,6 +1541,44 @@ O-Unterbrechungen. Mehrfach möglich (z. B. Konter + Direktschuss).
   bei 15:40.
 - Bildschirm 1366 × 768 und 1920 × 1080 geprüft.
 
+### Prüfung Update C (20.12.2026)
+- Standard: Excel Heidelberg-Mannheim nach jedem Teil Zelle für Zelle
+  identisch mit dem Stand `88d0cd7` (6 Blätter, keine neuen Reiter,
+  Blätter oder Grafiken). Experiment: bestehende Blätter 0 Abweichungen,
+  neu nur das Blatt „Grafiken“.
+- Spielverlauf: Endstand der Linien = CF/CA (alle 42:46, gleich 37:43,
+  ÜZ 5:0, UZ 0:3, 2. Drittel 13:12); 7 Tormarken.
+- Schicht-Zeitleiste: Eiszeit und Einsätze je Spieler = Spielertabelle
+  (alle, gleich, ÜZ; Gesamt und 1. Drittel); Punktwolke = Schichtverlauf
+  (43 Schichten, CF/CA 42/46).
+- Ballbesitz-Fluss: 153 Ketten; Enden = Spielertabelle (Fehlpass 50,
+  Ballverlust 37, Tor 2, gehalten 16, geblockt 16, vorbei 8;
+  Ballgewinne 58); Summe über die Reihen = alle Ketten.
+- Duo-Matrix: 34 Paare, jede Zelle = Duo-Tabelle (CF:CA, Zeit, Pässe).
+- Torwart (Testkopie mit Ergebnissen und Orten): Paraden/Gegentore/
+  Fangquote = Tabelle „Torhüter“ (23/5/82 %; gleich 20/5/80 %;
+  2. Drittel 5/1/83 %), Zonensumme = Schüsse aufs Tor mit Ort (28).
+- Steckbrief: alle Kacheln eines Feldspielers = seine Zeile in der
+  Spielertabelle; Test-PDF (Edge) mit
+  3 Spielern = 3 A4-Hochseiten, „Alle drucken“ = 14 Seiten.
+- Saison: nur HD-MA = Einzelauswertung (alle Spieler- und Reihenwerte,
+  Spielzeile 2:5, 42:46); HD-MA zweimal (Kopie mit geänderter Spiel-ID)
+  = alle Summen genau doppelt, Quoten gleich. Aktuelles Spiel (HD-MA,
+  80 KB) im localStorage nach Berechnung mit einer defekten Datei (kein
+  JSON), einer Sicherung mit fehlerhaftem Ereignis und einem provozierten
+  Fehler mitten in der Rechnung byte-gleich; während des Tauschs kein
+  einziger Schreibzugriff, auch wenn Speichern/Rendern aufgerufen wird.
+  Export/Import verlustfrei; Speicherfehler (voll, IndexedDB gesperrt)
+  werden gemeldet; Spielerzuordnung „gleicher Spieler wie …“ führt zwei
+  Einträge zusammen.
+- Highlights: ohne Orte „nicht erfasst (Schussorte)“ bei Slot und
+  Paraden; Tor-Szene 7 s / 4 s (sonst 7 s / 3 s). Beide .bat an einem
+  30-s-Testvideo mit ffmpeg 9.0.2 ausgeführt: 3 gewählte Szenen (eine
+  abgewählt) → 15 s, 1920 × 1080 bzw. 1080 × 1920 mit Ton; 9:16 auch mit
+  Video ohne Ton.
+- Bildschirm 1366 × 768 und 1920 × 1080, beide Bildschirm-Modi; der
+  Moduswechsel ändert das JSON nicht.
+
 ## Bekannte Grenzen
 - Gleichzeitige Strafen (4 gegen 4) und angezeigte Strafen werden nicht
   gesondert erfasst; maßgeblich ist die gesetzte Reihe (ÜZ/UZ/1–3).
@@ -1431,6 +1603,13 @@ O-Unterbrechungen. Mehrfach möglich (z. B. Konter + Direktschuss).
   Zweite Chance nur über das 3-s-Fenster nach dem eigenen Schuss: ein
   loser Ball, der später als 3 s nach dem Schuss gesichert wird, kann
   weiterhin als Konter zählen.
+
+- Saison: Die Saisondaten liegen nur im Browser (IndexedDB) – Browserdaten
+  löschen entfernt sie; deshalb regelmäßig „Saison exportieren“. Die
+  Spielerzuordnung über Spiele ist eine Heuristik (Kader-ID, Nummer +
+  Name); Unklares muss von Hand bestätigt werden.
+- Highlights 9:16: immer das ganze Bild mittig; ein Ausschnitt, der dem
+  Schussort folgt, ist nicht umgesetzt (siehe „Später“).
 
 ## Datenmodell (Vorschlag)
 - game: { id, datum, gegner, modus, video: { name, size, duration },
@@ -1491,8 +1670,6 @@ O-Unterbrechungen. Mehrfach möglich (z. B. Konter + Direktschuss).
 ## Später, nicht in Version 1
 Geplante Erweiterungen (aus dem Team-Feedback vom 16.11.2026, noch nicht
 umgesetzt):
-- Fehlpass/Ballverlust mit Zone (eigenes Drittel / Mitte / Angriff) per
-  Zusatztaste nach Q bzw. W.
 - Ballgewinn-Vorarbeit: zweiter Spieler, der den Ballgewinn erzwingt (Druck,
   Zustellen), als optionale Angabe zur Kette.
 - Passblock/Abwehraktion ohne Ballkontrolle als eigene Defensivaktion pro
@@ -1505,6 +1682,25 @@ umgesetzt):
 - Reihenmodelle (aus dem Zusatz zu Update C zurückgestellt): 7er-Gruppen
   (zwei Spieler draußen), Rotation in Block-Einheiten, Reihenmodell pro
   Drittel wechseln.
+- Torwart raus / 6 gegen 5 als eigene Situation (eine Taste), damit
+  Spiele mit leerem Tor sauber getrennt werden.
+- Ort von Ballverlust und Ballgewinn per Feldskizze (ersetzt die geplante
+  Fehlpass-Zone per Zusatztaste).
+- Torbild 1–9 bei Toren (wo der Ball ins Tor ging).
+- Standards: Freischlag-Ort und daraus entstehende Chancen.
+- Trainer-Bewertung nach dem Spiel (kurze Noten/Kommentare je Spieler).
+- Expected Goals (xG), sobald genug Schüsse mit Ort vorliegen (ab ca.
+  300).
+- Live-Tagging von Durchgang 1 an der Bande (Tablet), Abgleich mit dem
+  Video über das erste Bully.
+- Spieluhr per Texterkennung (OCR) aus dem Video statt geschätzter
+  Spielzeit.
+- Gegner-Scouting-Modus (Gegnerreihen und -spieler auswerten).
+- Highlights 9:16 mit Ausschnitt, der horizontal dem Schussort folgt
+  (mit ffmpeg nicht robust; zurückgestellt aus Update C).
+
+Erledigt mit Update C (20.12.2026, Experiment): Vergleich mehrerer Spiele /
+Saisonwerte (Saisonansicht).
 
 Erledigt mit Update B (17.11.2026, Experiment): Schussort per Feldskizze
 mit Angriffsrichtung pro Drittel, Schusskarten, automatische Schuss- und
@@ -1512,5 +1708,4 @@ Paradenarten.
 
 Weitere Ideen:
 - Szenenort (z. B. Ballverlust, Ballgewinn) per Klick auf die Feldskizze
-- Vergleich mehrerer Spiele / Saisonwerte
 - Tastenbelegung im Tool anpassbar
