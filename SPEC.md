@@ -126,12 +126,17 @@ Spezifikation hin (insbesondere Zwei-Fenster-Prinzip unter file://).
 | `schussort` | Experiment | Schussort per Feldskizze (Abfrage-Stufe und Feldmaße im Setup, Angriffsrichtung je Drittel, Nachtragen mit L, Ort in der Ereignisliste), Plausibilitätschecks, Unterreiter „Schusskarte β“ mit Zonentabelle, Spalten Slot-Anteil/Ø Distanz (Reihen) und Schüsse aus dem Slot/Ø Distanz (Spieler), Excel-Blätter „Schusskarten“ und „Schüsse“; im Standard gespeichert, aber weder abgefragt noch gezeigt |
 | `schussartAuto` | Experiment | Schussarten automatisch (Tabelle „Schussarten β“ in der Schusskarte, Excel-Spalte „Schussart“) |
 | `paradenAuto` | Experiment | Paradenarten automatisch (Tabelle „Paradenarten β“ in der Schusskarte, Spalten in der Tabelle „Torhüter β“, Excel-Spalte „Nach der Parade“) |
+| `reihenmodelle` | Experiment | Auswertungen zu den Reihenmodellen: Tabelle „6er-Gruppen: Besetzungen β“ und Spalte „Pausen in der Rotation“; Kombinationsmatrix V × A (Bildschirm und Excel-Blatt „Kombinationen“). Die Erfassung (6er-Gruppen, Blöcke) und die Einheiten-Zeilen im Reihenvergleich sind Standard |
+| `situationsfilter` | Experiment | Auswertung „Situation: Alle / 5 gegen 5 / Überzahl / Unterzahl“ (wirkt auf alle Tabellen und den Excel-Export) und Plausibilitätscheck „Strafe aktiv, aber keine ÜZ/UZ-Reihe auf dem Feld?“ |
 
 Ebenfalls im Standard (harmlos, ohne Schalter): Bully-Warntext „kein
 Bullyspieler“; Ein-Bildschirm-Modus (unabhängig vom Betriebsmodus).
 Standard seit Update A (17.11.2026), ohne Schalter, weil sie die
 Erfassungsstruktur bzw. nur die Videosteuerung betreffen: Penaltys,
 zweite ÜZ-/UZ-Reihe (ÜZ 2, UZ 2), Tempo bis 4×, Frame-Schritt.
+Ebenso Standard seit dem Zusatz zu Update C (Erfassungsstruktur):
+6er-Gruppen mit Rotation und das Blockmodell, einschließlich der
+Einheiten-Zeilen im Reihenvergleich (Bildschirm und Excel).
 
 ### Prüfung (27.10.2026)
 - Standard, Sicherung Heidelberg-Mannheim vom 20.10., Excel gegen
@@ -206,7 +211,10 @@ zweite ÜZ-/UZ-Reihe (ÜZ 2, UZ 2), Tempo bis 4×, Frame-Schritt.
   Pro Reihe einen Standard-Bullyspieler festlegen (im 2-2-1 nicht
   zwingend der Top). Zusätzlich Sonderreihen ÜZ, UZ und Spezial mit frei
   wählbarer Spielerzahl und eigener Formation.
-- Kader und Reihen als Vorlage speichern und für das nächste Spiel laden.
+- Reihenmodell je Spiel: „Reihen“ (Standard) oder „Blöcke (V/A getrennt)“;
+  zusätzlich können Reihe 1–3 6er-Gruppen sein (siehe „Reihenmodelle“).
+- Kader und Reihen als Vorlage speichern und für das nächste Spiel laden
+  (mit Reihenmodell, Einheiten, 6er-Gruppen und Rotationstabellen).
 - (Experiment, `schussort`) „Schussort abfragen“: aus / nur Tore und
   Gegentore / alle eigenen Schüsse (+ Gegentore) / alle Schüsse; „Feld GF
   (bzw. KF) (m)“ Länge × Breite; „Angriff VfB (Kamerasicht)“ je Drittel
@@ -250,7 +258,12 @@ zweite ÜZ-/UZ-Reihe (ÜZ 2, UZ 2), Tempo bis 4×, Frame-Schritt.
 Modus-Umschalter oben: „Durchgang 1“ / „Durchgang 2“.
 
 Tasten in Durchgang 1:
-- 1, 2, 3: Reihe 1/2/3 kommt aufs Feld
+- 1, 2, 3: Reihe 1/2/3 kommt aufs Feld (6er-Gruppe: dieselbe Taste
+  ≤ 5 s echte Zeit erneut = nächster Kandidat für „draußen“)
+- Blockmodell: 1, 2, 3 = Angriffs-Einheit A1/A2/A3, Q, W, E =
+  Verteidigungs-Einheit V1/V2/V3 („Zahlen = Angriff, Buchstaben darunter =
+  Verteidigung“). Q, W, E sind in Durchgang 1 sonst nicht belegt (in
+  Durchgang 2 sind es Endcodes, dort gelten sie weiter wie bisher).
 - 4: ÜZ, 5: UZ, 6: Spezial, 7: ÜZ 2, 8: UZ 2 (zweite Über-/Unterzahlreihe,
   optional: im Setup über „+ zweite ÜZ-/UZ-Reihe“ anlegen; Knopf und Taste
   sind nur aktiv, wenn die Reihe befüllt bzw. schon benutzt ist; auch in
@@ -432,6 +445,67 @@ bisher (keine Auswahl), alle Zahlen bleiben gleich.
   älteren Spielen) gilt als Tor: nicht „offen“, wird beim Nachtragen
   übersprungen.
 
+### Reihenmodelle: 6er-Gruppen und Blöcke (Zusatz zu Update C)
+Gemeinsames Konzept ist die **Einheit**: eine Gruppe von Spielern, die
+gemeinsam wechselt, mit festen Positionen und Mitgliedern. Eine klassische
+Reihe ist eine Einheit mit so vielen Mitgliedern wie Positionen; eine
+6er-Gruppe ist eine Einheit mit einem Mitglied mehr; im Blockmodell stehen
+immer zwei Einheiten gleichzeitig auf dem Feld (Verteidigung + Angriff).
+Ein Wechsel speichert in jedem Modell weiter die tatsächlich auf dem Feld
+stehenden Spieler (`spieler[]`); alle Auswertungen funktionieren deshalb
+unverändert, die neuen Felder sind optional.
+
+**6er-Gruppen (Reihe 1–3, Standard).** Im Setup und in der Besetzung pro
+Drittel hat Reihe 1–3 eine Zeile „6.“ (Springer). Ist sie besetzt, gibt es
+unter den Reihen eine Rotationstabelle „wenn X draußen → Besetzung“. Die
+Vorbelegung: Der Springer übernimmt die Position dessen, der draußen sitzt.
+Jede Zeile ist per Auswahlliste änderbar (Tausch zweier Spieler;
+geänderte Zeilen sind mit ✎ markiert, „Vorbelegung wiederherstellen“
+setzt zurück). Höchstens ein Mitglied mehr als Positionen.
+- Erfassung (D1): Taste 1–3 wie bisher. Das Tool schlägt vor, wer draußen
+  sitzt: wer am längsten nicht draußen war, bei Gleichstand nach der
+  Reihenfolge der Gruppe. Stimmt der Vorschlag, ist kein Zusatzdruck nötig.
+  Sonst: dieselbe Taste innerhalb von `KZ.ROTATION_KORREKTUR_S` = 5 s
+  echter Zeit (Uhrzeit, nicht Videozeit – bei 4× wären 5 s Video nur gut
+  1 s) erneut = nächster Kandidat, oder Klick in der Leiste
+  „Reihe 1 – draußen: …“. Das Video hält nicht an; es entsteht kein
+  zusätzliches Ereignis. Overlay und Kopfzeile zeigen „Reihe 1 (ohne #10)“.
+- Korrektur: in der Ereignisliste (Feld „Draußen (Rotation)“), per
+  Einzelwechsel, und aus Durchgang 2: Wählt man mit 0 einen Spieler, der laut
+  Tool draußen sitzt, aber zur Gruppe gehört, bietet die Leiste
+  „Rotation korrigieren“ an, wer stattdessen draußen saß.
+- Einsätze: Wer in einer Schicht draußen sitzt, hat in ihr keinen Einsatz.
+- Auswertung (Experiment, `reihenmodelle`): Tabelle „6er-Gruppen:
+  Besetzungen“ – eine Zeile je Spieler, der draußen saß (Eiszeit, Einsätze,
+  CF, CA, CF %, Tore, Gegentore, Pass %; Schüsse/Tore zur Besetzung zu ihrer
+  Zeit, Pässe zur Besetzung bei Kettenbeginn); Spalte „Pausen in der
+  Rotation“ in der Spielertabelle.
+
+**Blöcke (Standard).** Reihenmodell „Blöcke (V/A getrennt)“ im Setup, nur
+änderbar, solange es noch keine Wechsel gibt. Verteidigungs-Einheiten
+V1–V3 (Großfeld: LV/RV-Duo, Kleinfeld: D) und Angriffs-Einheiten A1–A3
+(Großfeld: Trio, Kleinfeld: Duo); die Positionen kommen aus der Formation
+(Verteidigung = LV, RV, D; alle übrigen = Angriff). Je Einheit ein
+optionaler Name („V1 Müller/Maier“). ÜZ, UZ und Spezial bleiben komplette
+Reihen. Vorlage und Besetzung pro Drittel kennen die Einheiten.
+- Erfassung (D1): Eine Taste wechselt nur ihre Einheit. Zwei Tasten
+  ≤ `KZ.BLOCK_WECHSEL_S` = 1 s (Videozeit) auseinander = ein Wechsel. Nach
+  ÜZ/UZ oder Drittelbeginn mit nur einer Taste wird für die andere Art die
+  zuletzt eingesetzte Einheit übernommen (Hinweis in der Leiste); gibt es
+  noch keine, die erste. Overlay „V2 + A3“.
+- Ereignis: `wechsel` mit `reihe: 'B'`, allen 5 Spielern in `spieler[]`,
+  `einheiten: { v, a }` und `gewechselt: ['v' | 'a', …]`.
+- Einsätze pro Einheit (siehe „Auswertung“, Einsätze).
+- Auswertung: Die Rechnung „je Reihe“ läuft zweimal – aus Sicht der
+  Verteidigung (die V-Einheit gilt als Reihe auf dem Feld) und des
+  Angriffs. Spielerwerte hängen davon nicht ab. Reihenvergleich (Standard)
+  mit Zeilen V1, V2, …, A1, A2, …: „Gesamt“ = V-Einheiten + Sonderreihen
+  (die A-Zeilen zeigen dieselbe Zeit aus der zweiten Sicht und zählen nicht
+  doppelt). Experiment: Kombinationsmatrix V × A (Zeit, CF % mit Schüssen
+  für:gegen, Tore:Gegentore, Plus/Minus; Klick spielt die Szenen),
+  Corsi/Fenwick je Einheit (in den bestehenden Tabellen), Passmatrix,
+  Passnetzwerk und Schusskarte filterbar nach Einheit.
+
 ### Reihenbesetzung pro Drittel
 Oft fehlt ein Spieler und jemand hilft in einer zweiten Reihe aus, pro
 Drittel ein anderer. Deshalb:
@@ -534,6 +608,36 @@ für das ganze Spiel. Zuordnung zum Drittel über die Videozeit zwischen
 Drittelbeginn und Drittelende; eine Kette zählt zu dem Drittel, in dem sie
 beginnt; die Eiszeit wird am Drittelende abgeschnitten.
 
+**Situationsfilter (Experiment, `situationsfilter`).** Daneben
+„Situation: Alle | 5 gegen 5 (KF: gleiche Stärke) | Überzahl | Unterzahl“.
+Wird nicht gemerkt (nach dem Neuladen „Alle“); mit „Alle“ sind alle Zahlen
+wie bisher. Der Filter wirkt auf alles, genau wie die Drittel-Auswahl:
+- Situation = Situation der Reihe auf dem Feld (`sitOf`; ohne Reihe =
+  gleiche Stärke; Blockmodell = gleiche Stärke). Spezial und Penaltys sind
+  keine gleiche Stärke; Penaltys gehören zu keiner Situation.
+- Zeit (Eiszeit, Spielzeit, Einsätze, /10) nur, solange eine Reihe dieser
+  Situation auf dem Feld steht; Ereignisse zählen zu ihrer Zeit, Ketten bei
+  Kettenbeginn; Plus/Minus nur für Tore in dieser Situation. Die Anzahl
+  der Strafen (Über-/Unterzahl-Tabelle) bleibt ungefiltert.
+- CF, CA, CF %, „Gegner aufs Tor (Feld)“ und „FA (Feld)“ je Spieler rechnen
+  bei „Alle“ wie bisher 5 gegen 5, unter dem Filter „Überzahl“/„Unterzahl“
+  in dieser Situation (Spaltenkopf z. B. „CF (ÜZ)“, Tooltip nennt die
+  Situation; ebenso Duos). CF % rel. zeigt unter ÜZ/UZ „–“ (Tooltip: nur
+  bei gleicher Stärke sinnvoll).
+- Der Filtername steht in jeder Überschrift („Spieler – Gesamt · Überzahl“).
+- Summenprobe: gleich + ÜZ + UZ + Spezial = Alle für alle Spieler- und
+  Reihenwerte. Ausnahme: Einsätze des Torwarts (sein durchgehender Einsatz
+  zählt in jeder Situation, in der er auf dem Feld war).
+- Plausibilitätscheck „Strafe aktiv, aber keine ÜZ/UZ-Reihe auf dem
+  Feld?“ (nur Hinweis, nichts wird umgedeutet): nach einer Strafe von 2,
+  2+2, 5 min oder Matchstrafe in den ersten `KZ.STRAFE_PRUEF_S` = 120 s
+  geschätzter Spielzeit (Netto-Video × Faktor des Drittels), ab
+  `KZ.STRAFE_TOLERANZ_S` = 10 s Video nach der Strafe, ohne Stillstände;
+  endet am Drittelende und bei 2- bzw. 2+2-min-Strafen mit dem
+  Überzahltor. Kein Hinweis bei 10-min-Strafen und wenn beide Teams
+  gleichzeitig bestraft sind (Prüffenster überschneiden sich). Mit
+  Sprunglink zur ersten Stelle.
+
 1. Spielertabelle im Stil der bisherigen Excel-Statistik:
    Reihe (Besetzung im gewählten Drittel; bei „Gesamt“ alle Reihen des
    Spielers, z. B. „R2 / R3“, ergänzt um tatsächliche Einsätze laut Wechseln),
@@ -558,6 +662,15 @@ beginnt; die Eiszeit wird am Drittelende abgeschnitten.
      ÜZ/UZ und zurück zählen jeweils neu).
    - Doppeldruck derselben Reihe, während sie auf dem Feld steht: kein neuer
      Einsatz (nur für Spieler, die dabei neu dazukommen).
+   - 6er-Gruppe: Wer in einer Schicht draußen sitzt, hat in ihr keinen
+     Einsatz.
+   - Blockmodell (Einsatz pro Einheit): Ein Wechsel gibt nur den Spielern
+     der gewechselten Einheit(en) einen neuen Einsatz (dieselbe Einheit
+     nochmal = Doppeldruck) sowie jedem, der neu aufs Feld kommt. Wer in der
+     anderen Einheit auf dem Feld bleibt, behält seinen Einsatz: Wechselt
+     der Angriff dreimal und die Verteidigung einmal, haben die Verteidiger
+     2 Einsätze, nicht 4. Schichten (Schichtliste, Schichtverlauf) werden je
+     Einheit gezählt.
    - Einzelwechsel: nur der eingewechselte Spieler beginnt einen neuen
      Einsatz, die anderen laufen weiter.
    - Unterbrechungen (O) und die Zeit zwischen Tor und Anspiel teilen einen
@@ -568,7 +681,7 @@ beginnt; die Eiszeit wird am Drittelende abgeschnitten.
      Drittel) und den Excel-Export; berechnet rückwirkend aus den
      Ereignissen.
 2. Passmatrix als Heatmap (Zeilen = Passgeber, Spalten = Empfänger),
-   nach Reihen sortiert, Filter nach Reihe.
+   nach Reihen sortiert, Filter nach Reihe (Blockmodell: nach Einheit).
 3. Passnetzwerk pro Reihe als SVG: Spieler als Punkte an ihrer
    Position laut Formation (x/y aus der Formation), Linienstärke = Passanzahl (beide Richtungen getrennt oder
    zusammengefasst umschaltbar), Punktgröße = Ballkontakte.
@@ -655,8 +768,14 @@ keine Formatierung schreibt. Dateiname: `VfB_Ulm_<Datum>_<Gegner>_Auswertung.xls
 Blätter: „Gesamt“, „1. Drittel“, „2. Drittel“, „3. Drittel“ (plus
 „Verlängerung“, falls erfasst), „Passmatrix“, (Experiment) „Corsi“,
 „Ballbesitz“, „Umschalten“, „Spielstand“, „Duos“, „Über-Unterzahl“,
-dann „Ereignisse“. Im Experimentmodus Dateiname
-`…_Auswertung_experiment.xlsx` und Hinweis in jedem Blatt. Die früheren
+(Experiment, Blockmodell) „Kombinationen“, dann „Ereignisse“. Im
+Experimentmodus Dateiname `…_Auswertung_experiment.xlsx` und Hinweis in
+jedem Blatt. Situationsfilter (Experiment): Das Excel übernimmt den
+gewählten Filter für alle Blätter (auch „Schüsse“ und „Ereignisse“);
+Dateiname mit `_gleicheStaerke`, `_Ueberzahl` bzw. `_Unterzahl`, oben in
+jedem Blatt „Nur Überzahl (Situationsfilter …)“ (am Titel in A1,
+„Ereignisse“ in J1 bzw. L1); CF/CA/CF % im Kennzahlen-Block mit
+Situation („CF (ÜZ)“). Die früheren
 Rohdaten-Blätter entfallen; Formeln verweisen direkt auf Zellen der
 formatierten Blätter. Jede Formel wird mit ihrem Ergebnis gespeichert, damit
 auch Programme ohne Neuberechnung die Werte zeigen.
@@ -685,7 +804,9 @@ auch Programme ohne Neuberechnung die Werte zeigen.
   (Timeouts, Tor bis Anspiel, Verletzungen)“. (Experiment) „Zeit gesamt =
   Videozeit ohne Stillstände …; Spielzeit (gesch.) = × Faktor des Drittels“
   und Hinweise zu Stichprobe und Ballbesitzanteil.
-- Reihenvergleich (Reihe 1–3, ÜZ, UZ, ggf. Spezial/ohne Reihe, Gesamt):
+- Reihenvergleich (Reihe 1–3, ÜZ, UZ, ggf. Spezial/ohne Reihe, Gesamt;
+  Blockmodell: V-Einheiten statt Reihe 1–3, „Gesamt“ = V-Einheiten +
+  Sonderreihen, darunter ohne Summe die Zeilen „A1 (Angriff)“ …):
   Eiszeit, Schüsse, Gegnerschüsse, Tore, Gegentore und je /10′ als
   Formel bezogen auf die Eiszeit in Spalte C (`IFERROR(E/(C*144),"–")`);
   Farbskala bei Gegnerschüssen /10′ in Reihe 1–3 (grün `C6EFCE` = wenig,
@@ -699,7 +820,8 @@ auch Programme ohne Neuberechnung die Werte zeigen.
   n-Spalten).
 - (Experiment) Quoten mit Stichprobe n < 5 grau und kursiv (auch „Anteil“,
   Pass % in der Passmatrix).
-- Schichtliste je Reihe, Überzahl, Unterzahl (ggf. Spezial): Nettodauer
+- Schichtliste je Reihe (Blockmodell: je Einheit, V vor A, danach die
+  Sonderreihen), Überzahl, Unterzahl (ggf. Spezial): Nettodauer
   ohne Unterbrechungen. Eine Schicht beginnt mit einem Reihenwechsel
   (Doppeldruck zählt nicht) oder am Drittelbeginn für die Reihe, die noch
   auf dem Feld steht. Tor-/Gegentor-Schichten eingefärbt, erste Schicht
@@ -772,6 +894,13 @@ auch Programme ohne Neuberechnung die Werte zeigen.
   Schussdistanz (m)“; Reihenvergleich: Slot-Anteil eigene/Gegner (je mit n)
   und Ø Distanz eigene/Gegner.
 - Hinweis „Experimentmodus …“ oben wie bei allen Blättern.
+
+### Kombinationen (Experiment, `reihenmodelle`, nur Blockmodell)
+Je Abschnitt (Gesamt, Drittel) eine Matrix Verteidigung × Angriff mit
+Zeilen- und Spaltensumme; je Zelle Zeit (Videozeit ohne Stillstände, nur
+gleiche Stärke), CF % (Schüsse für:gegen), Tore:Gegentore und Plus/Minus
+(ohne Penaltys). In den Statistik-Blättern sind die Spieler im Blockmodell
+nach Einheiten gruppiert (V1, V2, …, A1, …).
 
 ### Prüfung (20.10.2026)
 - Mit dem Spiel Heidelberg-Mannheim (nachgebaut aus dem Blatt
@@ -1251,6 +1380,33 @@ O-Unterbrechungen. Mehrfach möglich (z. B. Konter + Direktschuss).
 - Excel Nachschärfung: Standard identisch; Experiment nur 7 Zellen
   „Schussart“ im Blatt „Schüsse“ (Abpraller → Spielaufbau).
 
+### Prüfung Zusatz Update C (20.12.2026)
+- Standard: Excel Heidelberg-Mannheim nach jedem Teil Zelle für Zelle
+  identisch mit dem Stand `aafac0f`; Experiment (Situation „Alle“)
+  ebenfalls 0 Abweichungen. Der Wechsel Standard ↔ Experiment ändert das
+  JSON nicht.
+- 6er-Gruppe (Testkopie mit Springer in R1, 10 Schichten mit
+  unregelmäßigen Korrekturen): jeder Vorschlag = „am längsten nicht
+  draußen“; Eiszeit = Summe der Schichten; Einsätze = 10 − Pausen;
+  D2-Positionstasten folgen der Rotationstabelle; Korrektur aus D2 und
+  Strg+Z funktionieren. HD-MA mit R1 als 6er-Gruppe: Summe der
+  Besetzungen = Werte von R1 (Gesamt 20:10, CF 12, CA 16, Gegentore 2,
+  14 Einsätze; ebenso je Drittel).
+- Blöcke: HD-MA auf Blöcke umgerechnet (Reihe k → V k + A k): alle
+  Spielerwerte identisch; V1/A1 = R1 (20:10, 12 Schüsse, 16 Gegnerschüsse,
+  0:2), V2/A2 = R2 (21:21, 17, 5, 1:1), V3/A3 = R3 (23:55, 8, 22, 1:2).
+  Kombinationsmatrix: Summe 1:05:27 = V-Einheiten = A-Einheiten = Zeit
+  gleicher Stärke mit Reihe (3927 s), CF 37 : CA 43, Tore 2:5.
+  Tastentest: A wechselt 3×, V 1× → V1-Spieler 1 Einsatz (nicht 4),
+  A1 2, A2 1, A3 2 (Q + 1 bzw. 3 + E innerhalb 1 s = je ein Wechsel).
+- Situationsfilter HD-MA: Zeit Alle 4231 s = gleich 3927 + ÜZ 150 + UZ 154
+  + Spezial 0; Summenprobe für alle Spieler- und Reihenwerte erfüllt
+  (Ausnahme Torwart-Einsätze, s. o.). ÜZ: 5 eigene Schüsse, UZ: 3
+  Gegnerschüsse. Strafen-Hinweis: kein Hinweis (beide Strafen mit
+  ÜZ-/UZ-Reihe); ohne den UZ-Wechsel nach der Strafe bei 14:32 Hinweis
+  bei 15:40.
+- Bildschirm 1366 × 768 und 1920 × 1080 geprüft.
+
 ## Bekannte Grenzen
 - Gleichzeitige Strafen (4 gegen 4) und angezeigte Strafen werden nicht
   gesondert erfasst; maßgeblich ist die gesetzte Reihe (ÜZ/UZ/1–3).
@@ -1264,6 +1420,13 @@ O-Unterbrechungen. Mehrfach möglich (z. B. Konter + Direktschuss).
 - Schussort: Klick in Kamerasicht ohne Perspektivkorrektur – bei einer
   seitlich hohen Kamera sind Tiefe und Distanz an der fernen Bande nur
   ungefähr. Ohne Angriffsrichtung keine Lage und keine Zone.
+- Situationsfilter: Die Situation kommt allein aus der gesetzten Reihe;
+  steht nach einer Strafe nicht die ÜZ-/UZ-Reihe auf dem Feld, zählt die
+  Zeit als gleiche Stärke (Plausibilitätscheck weist darauf hin). Wechsel
+  im Blockmodell (V + A) gelten immer als gleiche Stärke.
+- Blockmodell: Ein Spieler kann in einer V- und einer A-Einheit stehen
+  (rot markiert, nur Hinweis); steht er dann doppelt auf dem Feld, zählen
+  seine Werte einmal.
 - Schussarten: Direktschuss ist eine grobe Näherung (zwei Tastendrücke).
   Zweite Chance nur über das 3-s-Fenster nach dem eigenen Schuss: ein
   loser Ball, der später als 3 s nach dem Schuss gesichert wird, kann
@@ -1271,7 +1434,13 @@ O-Unterbrechungen. Mehrfach möglich (z. B. Konter + Direktschuss).
 
 ## Datenmodell (Vorschlag)
 - game: { id, datum, gegner, modus, video: { name, size, duration },
-  kader[], reihen[], bericht?, richtung?, schussortAbfrage?, feld? }
+  kader[], reihen[], bericht?, richtung?, schussortAbfrage?, feld?,
+  reihenmodell?, einheiten? }
+  - reihen['1' | '2' | '3']: zusätzlich mitglieder[] (6er-Gruppe: die 5
+    Positionsspieler + Springer) und rotation { <draußen-Id>: { <pos>: id } }
+    (nur von der Vorbelegung abweichende Zeilen)
+  - reihenmodell: 'bloecke' (fehlt = Reihen); einheiten: { v: [{ key: 'V1',
+    name, slots: [{ pos, id }] }], a: [...] } (je Art 1–3)
   - richtung (Experiment): { '1' | '2' | '3' | 'V': 'rechts' | 'links' } –
     Angriffsrichtung von Ulm in Kamerasicht je Drittel
   - schussortAbfrage (Experiment): 'tore' | 'eigene' | 'alle' (fehlt = aus)
@@ -1281,7 +1450,10 @@ O-Unterbrechungen. Mehrfach möglich (z. B. Konter + Direktschuss).
     ergebnis, tore: [{ periode, zeit, team, schuetze, vorlage, stand }],
     strafen: [{ periode, zeit, team, nummer, art, grund }], timeouts[] }
 - events[]: jedes Ereignis mit { id, typ, time, ...typabhängige Felder }
-  - wechsel: { reihe, spieler[] } bzw. einzelwechsel: { raus, rein }
+  - wechsel: { reihe, spieler[], draussen?, einheiten?, gewechselt? } bzw.
+    einzelwechsel: { raus, rein } – draussen: 6er-Gruppe, wer in dieser
+    Schicht draußen sitzt; Blockmodell: reihe 'B', einheiten { v: 'V1',
+    a: 'A2' }, gewechselt ['v' | 'a']
   - gegnerschuss: { reiheAufFeld, ergebnis?: gehalten | geblockt | vorbei,
     blocker?: spielerId, ort?: { x, y } } (Ergebnis/Blocker/Ort optional,
     Experiment)
@@ -1299,7 +1471,8 @@ O-Unterbrechungen. Mehrfach möglich (z. B. Konter + Direktschuss).
   - unterbrechung: { art: beginn|ende, grund: timeoutVfb | timeoutGegner |
     verletzung | sonstiges | penalty }
   - aufstellung: { drittel, reihen: { <Reihe>: { slots: [{ pos, id }],
-    bully, ohneTorwart } } } – Besetzung ab Drittelbeginn
+    bully, ohneTorwart, mitglieder?, rotation? } }, einheiten? } –
+    Besetzung ab Drittelbeginn (einheiten im Blockmodell wie game.einheiten)
   - ballbesitz: { start (ballgewinn | bully | freischlag | torwart |
     loserBall | unbekannt), startVorauswahl, kette: [{ spieler, time }],
     ende, schussErgebnis?, tStart, tEnde, ort?: { x, y } }
@@ -1312,7 +1485,8 @@ O-Unterbrechungen. Mehrfach möglich (z. B. Konter + Direktschuss).
   sonst die Reihen aus dem Setup.
 - Reihen-Schlüssel: 1, 2, 3, UEZ, UEZ2, UZ, UZ2, SPEZ (UEZ2/UZ2 optional;
   ältere Sicherungen bekommen sie leer ergänzt, die Ereignisse bleiben
-  unverändert).
+  unverändert); B = Wechsel im Blockmodell; Einheiten V1–V3, A1–A3.
+  Alle neuen Felder sind optional: Alte Spiele laden unverändert.
 
 ## Später, nicht in Version 1
 Geplante Erweiterungen (aus dem Team-Feedback vom 16.11.2026, noch nicht
@@ -1328,6 +1502,9 @@ umgesetzt):
 - Zusatzabfragen pro Spiel einzeln abschaltbar; im Spiel speichern, welche
   aktiv waren, damit „nicht erfasst“ als „–“ statt 0 erscheint (für den
   Schussort umgesetzt: Abfrage-Stufe pro Spiel).
+- Reihenmodelle (aus dem Zusatz zu Update C zurückgestellt): 7er-Gruppen
+  (zwei Spieler draußen), Rotation in Block-Einheiten, Reihenmodell pro
+  Drittel wechseln.
 
 Erledigt mit Update B (17.11.2026, Experiment): Schussort per Feldskizze
 mit Angriffsrichtung pro Drittel, Schusskarten, automatische Schuss- und

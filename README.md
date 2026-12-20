@@ -21,10 +21,13 @@ Es wird nichts installiert und nichts hochgeladen. Video und Daten bleiben auf d
 - [Standard- und Experimentmodus](#standard--und-experimentmodus)
 - [Setup vor dem Spiel](#setup-vor-dem-spiel)
 - [Durchgang 1: Spielgerüst](#durchgang-1-spielgerüst)
+- [6er-Reihen](#6er-reihen)
+- [Blöcke (Verteidigung/Angriff getrennt)](#blöcke-verteidigungangriff-getrennt)
 - [Durchgang 2: Ballbesitzketten](#durchgang-2-ballbesitzketten)
 - [Schussort und Schusskarte (β)](#schussort-und-schusskarte-β)
 - [Tasten auf einen Blick](#tasten-auf-einen-blick)
 - [Auswertung](#auswertung)
+- [Nur gleiche Stärke auswerten](#nur-gleiche-stärke-auswerten)
 - [Szenen abspielen und Clips exportieren](#szenen-abspielen-und-clips-exportieren)
 - [Export und Sicherung](#export-und-sicherung)
 - [Regeln für saubere Daten](#regeln-für-saubere-daten)
@@ -88,8 +91,9 @@ Oben rechts **„Standard“ / „Experiment“** (Standard ist voreingestellt, 
 Zurzeit experimentell: Erweiterte Kennzahlen, geschätzte Spielzeit (Drittellänge), automatische
 Tor-Pause, Szenen per Klick und Clip-Export, Stichprobe n, Kennzahlen im Excel, Ergebnis und Blocker
 bei Gegnerschüssen, lose Bälle, Ballsicherheit, Szenen markieren, Reaktionsausgleich, Schussort mit
-Schusskarten, automatische Schuss- und Paradenarten. Neue Funktionen
-kommen immer zuerst in den Experimentmodus.
+Schusskarten, automatische Schuss- und Paradenarten, Auswertungen zu 6er-Reihen und Blöcken
+(Besetzungen, Kombinationsmatrix), Situationsfilter. Neue Funktionen kommen immer zuerst in den
+Experimentmodus. Die Erfassung von 6er-Reihen und Blöcken gehört zum Standard.
 
 ## Setup vor dem Spiel
 
@@ -102,7 +106,10 @@ kommen immer zuerst in den Experimentmodus.
   Tasten in Durchgang 2 und das Passnetzwerk.
 - **Reihen:** Spieler den Positionen zuordnen, pro Reihe einen Bullyspieler festlegen. Dazu die
   Sonderreihen Überzahl, Unterzahl und Spezial (z. B. ohne Torwart).
-- Kader und Reihen lassen sich als Vorlage speichern und im nächsten Spiel laden.
+- **Reihenmodell:** „Reihen“ (wie bisher) oder „Blöcke (V/A getrennt)“; Reihe 1–3 können
+  außerdem 6er-Gruppen sein. Siehe die beiden Abschnitte unten.
+- Kader und Reihen lassen sich als Vorlage speichern und im nächsten Spiel laden (mit
+  Reihenmodell, Einheiten, 6er-Gruppen und Rotationstabellen).
 - **Schussort** (β Experiment): „Schussort abfragen“ (aus / nur Tore / alle eigenen Schüsse /
   alle Schüsse), Feldmaße (Vorgabe GF 40 × 20 m, KF 28 × 16 m; für kleinere Hallen anpassen) und
   die Angriffsrichtung je Drittel. Stufe und Feldmaße werden mit der Vorlage gespeichert.
@@ -151,6 +158,48 @@ Ziel: Wer stand wann auf dem Feld, und was waren die großen Ereignisse.
 - **Unterbrechung** `O` (Timeout, Verletzung, Sonstiges), nochmal `O` beendet sie. Die Zeit
   zählt nicht als Eiszeit. Im Experimentmodus (β) zieht das Tool die Zeit zwischen Tor und
   Anspiel zusätzlich automatisch ab.
+
+## 6er-Reihen
+
+Manche Reihen haben sechs Spieler für fünf Positionen: Einer sitzt pro Wechsel draußen.
+
+- **Setup:** In Reihe 1–3 die Zeile „6.“ mit dem sechsten Spieler füllen. Darunter erscheint die
+  Rotationstabelle „wenn X draußen → Besetzung“. Vorbelegt übernimmt der sechste Spieler die
+  Position dessen, der draußen sitzt; jede Zeile lässt sich per Klick ändern (✎ = geändert).
+  Das geht auch in der Besetzung pro Drittel.
+- **Erfassen:** Die Reihentaste wie immer drücken. Das Tool schlägt vor, wer draußen sitzt (wer am
+  längsten nicht draußen war) und zeigt „Reihe 1 (ohne #10)“. Stimmt das, ist nichts weiter zu
+  tun. Sonst dieselbe Taste innerhalb von 5 Sekunden (echte Zeit) nochmal drücken = nächster
+  Kandidat, oder in der Leiste auf den richtigen Spieler klicken. Das Video läuft weiter.
+- **Korrigieren:** in der Ereignisliste (Feld „Draußen (Rotation)“) oder per Einzelwechsel. In
+  Durchgang 2 fällt es auf, wenn ein Spieler am Ball ist, der laut Tool draußen sitzt: Dann bietet
+  die Leiste „Rotation korrigieren“ an.
+- **Auswertung (β):** Tabelle „6er-Gruppen: Besetzungen“ – welche 5er-Kombination am besten
+  funktioniert (Eiszeit, Einsätze, CF, CA, CF %, Tore, Gegentore, Pass %), dazu die Spalte
+  „Pausen in der Rotation“. Wer draußen sitzt, hat in dieser Schicht keinen Einsatz.
+
+## Blöcke (Verteidigung/Angriff getrennt)
+
+Für Teams, bei denen Verteidiger und Stürmer unabhängig wechseln.
+
+- **Setup:** Reihenmodell „Blöcke (V/A getrennt)“ wählen (geht nur, solange noch keine Wechsel
+  erfasst sind). Dann Verteidigungs-Einheiten V1–V3 (GF: LV + RV, KF: D) und Angriffs-Einheiten
+  A1–A3 (GF: LF + RF + TOP, KF: LF + RF) besetzen, auf Wunsch mit Namen. Überzahl, Unterzahl und
+  Spezial bleiben komplette Reihen (`4`–`8`).
+- **Erfassen:** `1` `2` `3` = Angriff A1–A3, `Q` `W` `E` = Verteidigung V1–V3 (Zahlen = Angriff,
+  Buchstaben darunter = Verteidigung). Eine Taste wechselt nur ihre Einheit; beide Tasten
+  innerhalb von 1 Sekunde = ein gemeinsamer Wechsel. Die Kopfzeile zeigt z. B. „V2 + A3“. Nach
+  Über-/Unterzahl reicht eine Taste: Für die andere Einheit nimmt das Tool die zuletzt
+  eingesetzte.
+- **Einsätze pro Einheit:** Wer auf dem Feld bleibt, während die andere Einheit wechselt, behält
+  seinen Einsatz. Wechselt der Angriff dreimal und die Verteidigung einmal, haben die Verteidiger
+  zwei Einsätze, nicht vier.
+- **Auswertung:** Reihenvergleich mit Zeilen V1, V2, … und A1, A2, … (beide zeigen dieselbe Zeit
+  aus zwei Sichten; „Gesamt“ zählt nur die V-Einheiten und die Sonderreihen). Im
+  Experimentmodus (β) die **Kombinationsmatrix** Verteidigung × Angriff mit Zeit, CF %,
+  Tore:Gegentore und Plus/Minus (Klick spielt die Szenen) sowie Filter nach Einheit in
+  Passmatrix, Passnetzwerk und Schusskarte. Im Excel stehen die Einheiten im Reihenvergleich und
+  in der Schichtliste, im Experimentmodus gibt es das Blatt „Kombinationen“.
 
 ## Durchgang 2: Ballbesitzketten
 
@@ -205,6 +254,8 @@ Spielertabelle kommen Slot-Anteil und Ø Schussdistanz dazu.
 |---|---|
 | Video | Leertaste Play/Pause · `←` `→` 2 s · Umschalt + `←` `→` 10 s · `,` `.` Tempo (0,5× bis 4×) · Umschalt + `,` `.` ein Frame zurück/vor |
 | Durchgang 1 | `D` Drittel · `1`–`6` Reihen · `7` ÜZ 2 · `8` UZ 2 · `X` Gegnerschuss · `H` Gegentor · `J` Tor · `B`/`N` Bully · `P` Strafe oder Penalty |
+| Durchgang 1, Blöcke | `1` `2` `3` Angriff A1–A3 · `Q` `W` `E` Verteidigung V1–V3 · `4`–`8` wie oben |
+| Durchgang 1, 6er-Reihe | dieselbe Reihentaste ≤ 5 s nochmal = nächster Kandidat für „draußen“ |
 | Durchgang 1 (β) | nach `X`: `1` Tor · `2` gehalten · `3` geblockt (dann Blocker per Positionstaste, `0` anderer) · `4` vorbei · `Enter` unbekannt · `K` nächster Gegnerschuss ohne Ergebnis |
 | Durchgang 2 | `1`–`6` Spieler nach Position · `0` anderer Spieler · `A S D F G` Start · `Q W E R T` Ende · nach `E`: `1`–`4` Schussergebnis |
 | Immer | `O` Unterbrechung · `Strg+Z` rückgängig · `Esc` (oder Rücktaste) Kette verwerfen |
@@ -267,6 +318,24 @@ Alle Werte gibt es für das Gesamtspiel und für jedes Drittel einzeln.
 Neben jeder Quote steht die Stichprobengröße n. Werte mit n < 5 sind grau. Die genauen
 Definitionen stehen in [SPEC.md](SPEC.md), Abschnitt „Kennzahlen – Definitionen“.
 
+## Nur gleiche Stärke auswerten
+
+Im Experimentmodus (β) steht in der Auswertung neben der Drittel-Auswahl
+„Situation: Alle | 5 gegen 5 | Überzahl | Unterzahl“ (im Kleinfeld „gleiche Stärke“).
+
+- Der Filter wirkt auf **alles**: Eiszeit, Einsätze und Werte pro 10 Minuten zählen nur die Zeit,
+  in der eine Reihe dieser Situation auf dem Feld steht; Schüsse, Tore und Bullys zählen zu ihrer
+  Zeit, Ketten bei ihrem Beginn, Plus/Minus nur Tore in dieser Situation. Penaltys gehören zu
+  keiner Situation.
+- Maßgeblich ist die gesetzte Reihe (ÜZ/UZ). Deshalb gibt es den Hinweis „Strafe aktiv, aber keine
+  ÜZ/UZ-Reihe auf dem Feld?“ mit Sprunglink, falls nach einer Strafe die ÜZ-/UZ-Reihe vergessen
+  wurde. Das Tool deutet nichts selbst um.
+- CF, CA und FA gelten bei „Alle“ wie bisher für 5 gegen 5; unter „Überzahl“/„Unterzahl“ in
+  dieser Situation (Spaltenkopf z. B. „CF (ÜZ)“). CF % rel. zeigt dort „–“.
+- Der Filtername steht in jeder Überschrift. **Excel exportieren** übernimmt den Filter:
+  Dateiname mit `_gleicheStaerke`, `_Ueberzahl` oder `_Unterzahl`, Hinweis oben in jedem Blatt.
+- Der Filter wird nicht gemerkt: Nach dem Neuladen steht er wieder auf „Alle“.
+
 ## Szenen abspielen und Clips exportieren
 
 (β, nur im Experimentmodus) **Jede Zahl in der Auswertung ist anklickbar.** Ein Klick öffnet eine
@@ -323,7 +392,10 @@ Stand sonst weg.
 - Im Standardmodus wird bei Gegnerschüssen kein Ergebnis erfasst, für den Gegner gibt es dort kein
   „aufs Tor %“ und kein Fenwick. Im Experimentmodus (β) lässt sich das Ergebnis erfassen und
   nachtragen; Quoten zählen nur Schüsse mit bekanntem Ergebnis.
-- Gleichzeitige Strafen (4 gegen 4) und angezeigte Strafen werden nicht gesondert erfasst.
+- Gleichzeitige Strafen (4 gegen 4) und angezeigte Strafen werden nicht gesondert erfasst. Der
+  Situationsfilter (β) richtet sich nur nach der gesetzten Reihe.
+- 6er-Reihen: höchstens ein Spieler mehr als Positionen. 7er-Gruppen, Rotation in Blöcken und
+  ein Wechsel des Reihenmodells pro Drittel sind für später vorgemerkt.
 - Schussort (β): Klick in Kamerasicht ohne Perspektivkorrektur, an der fernen Bande daher nur
   ungefähr. Der Direktschuss (≤ 1 s nach dem Ballkontakt) ist eine grobe Näherung aus zwei
   Tastendrücken.
