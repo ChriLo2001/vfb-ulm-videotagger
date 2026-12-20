@@ -935,6 +935,7 @@ const FEATURES = {
   situationsfilter:     'experiment', // Auswertung: Situation Alle / 5 gegen 5 / Überzahl / Unterzahl (wirkt auf alles, auch Excel)
   // Update C: Grafiken (Unterreiter „Grafiken“, Excel-Blatt „Grafiken“), alles aus vorhandenen Daten
   spielverlauf:         'experiment', // kumulierte Schussversuche, Tore, ÜZ/UZ, Unterbrechungen, Band „Reihe auf dem Feld“
+  schichtGrafik:        'experiment', // Schicht-Zeitleiste je Spieler und Punktwolke Schichtlänge vs. Ergebnis
 };
 
 // Spielfeld je Spielmodus in Metern (Regeln Floorball Deutschland/IFF). Länge und Breite sind pro Spiel
@@ -6473,8 +6474,8 @@ function berichtChecks(out) {
 // ======================================================================
 
 const statsUI = { period: 'gesamt', sub: 'basis', sit: 'gleich', matrixLine: 'alle', netLine: '1', netMode: 'getrennt',
-  karte: { line: 'alle', spieler: '', sit: 'alle', erg: 'alle' }, gv: { mass: 'corsi', bb: false } };
-const GRAFIK_FEATURES = ['spielverlauf'];
+  karte: { line: 'alle', spieler: '', sit: 'alle', erg: 'alle' }, gv: { mass: 'corsi', bb: false, line: 'alle' } };
+const GRAFIK_FEATURES = ['spielverlauf', 'schichtGrafik'];
 const grafikenAktiv = () => GRAFIK_FEATURES.some(feat);
 
 function renderStats() {
@@ -8084,6 +8085,178 @@ function zeichneSpielverlauf(canvas, opts, { range, mass = 'corsi', ballbesitz =
   return hits;
 }
 
+// Teil 2: Schicht-Zeitleiste. Schicht eines Spielers = ein Einsatz (Einsatz-Nummer aus computeSegments), aus den
+// Abschnitten der Auswertung (st.segs: Drittel und Situation schon berücksichtigt, Stillstände herausgeschnitten).
+// Rechts Eiszeit und Einsätze – identisch mit der Spielertabelle.
+function schichtDaten(st, lineFilter) {
+  const fp = new Set(fieldPlayers().map(p => p.id));
+  const S = {};
+  for (const s of st.segs) for (const id of s.ids) {
+    if (!fp.has(id)) continue;
+    const key = s.unitOf ? s.unitOf[id] || s.line : s.line;
+    const o = S[id] || (S[id] = { id, eiszeit: 0, schichten: {}, proReihe: {} });
+    o.eiszeit += s.t1 - s.t0;
+    o.proReihe[key] = (o.proReihe[key] || 0) + (s.t1 - s.t0);
+    const sch = o.schichten[s.stints[id]] || (o.schichten[s.stints[id]] = { t0: s.t0, t1: s.t1, dauer: 0, teile: [], key });
+    sch.t0 = Math.min(sch.t0, s.t0); sch.t1 = Math.max(sch.t1, s.t1); sch.dauer += s.t1 - s.t0; sch.teile.push([s.t0, s.t1]);
+  }
+  const reihenfolge = k => { const i = [...UNIT_KEYS, ...LINES.map(l => l.key)].indexOf(k); return i < 0 ? 99 : i; };
+  const rows = Object.values(S).map(o => {
+    const haupt = Object.entries(o.proReihe).sort((a, b) => b[1] - a[1])[0][0];
+    return { ...o, haupt, p: findPlayer(o.id), schichten: Object.values(o.schichten).sort((a, b) => a.t0 - b.t0) };
+  }).filter(r => r.p && (lineFilter === 'alle' || r.proReihe[lineFilter]))
+    .sort((a, b) => (reihenfolge(a.haupt) - reihenfolge(b.haupt)) || byNumber(a.p, b.p));
+  return rows;
+}
+
+function zeichneSchichtZeitleiste(canvas, opts, { st, range, lineFilter = 'alle' }) {
+  const S = GRAFIK_STIL[opts.stil || 'dunkel'], w = opts.breite;
+  const rows = schichtDaten(st, lineFilter);
+  if (!rows.length) return zeichneNichtErfasst(canvas, opts, 'keine Einsätze in dieser Auswahl');
+  const ganz = !range || range.ganzesSpiel;
+  const T0 = ganz ? 0 : range.t0, T1 = ganz ? videoEnd() : range.t1;
+  const ax = zeitAchse(T0, T1);
+  const rowH = 16, gruppeH = 16, pad = { l: 130, r: 96, t: 30, b: 24 };
+  const gruppen = [];
+  for (const r of rows) { const g = gruppen[gruppen.length - 1]; if (g && g.key === r.haupt) g.rows.push(r); else gruppen.push({ key: r.haupt, rows: [r] }); }
+  const hgt = pad.t + gruppen.length * gruppeH + rows.length * rowH + pad.b;
+  const ctx = prepCanvas(canvas, w, hgt, opts.scale);
+  if (S.bg) { ctx.fillStyle = S.bg; ctx.fillRect(0, 0, w, hgt); }
+  const X = t => pad.l + (ax.f(Math.min(Math.max(t, T0), T1)) - ax.von) / Math.max(1e-9, ax.bis - ax.von) * (w - pad.l - pad.r);
+  const grenze = KZ.SCHICHTPHASEN_S[1];
+  const hits = [];
+  const fv = feldVerlauf();
+  const tore = events.filter(e => (e.typ === 'tor' || e.typ === 'gegentor') && !e.penalty && inR(range, e.time));
+  const muster = schraffur(ctx, S.muted);
+  // Kopf
+  ctx.font = GRAFIK_FONT(10); ctx.fillStyle = S.muted; ctx.textBaseline = 'middle'; ctx.textAlign = 'right';
+  ctx.fillText('Eiszeit', w - 46, pad.t - 10); ctx.fillText('Einsätze', w - 4, pad.t - 10);
+  ctx.textAlign = 'left';
+  ctx.fillText(`Balken = Schicht (Farbe und Kürzel = Reihe) · dicker Rahmen = länger als ${grenze} s · schraffiert = Pause in der Rotation · + Tor / − Gegentor`, pad.l, 10);
+  let y = pad.t;
+  for (const g of gruppen) {
+    ctx.fillStyle = S.text; ctx.font = GRAFIK_FONT(11, true); ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(lineLabel(g.key), 4, y + gruppeH / 2);
+    ctx.strokeStyle = S.gitter; ctx.beginPath(); ctx.moveTo(pad.l, y + gruppeH - 0.5); ctx.lineTo(w - 4, y + gruppeH - 0.5); ctx.stroke();
+    y += gruppeH;
+    for (const r of g.rows) {
+      const yc = y + rowH / 2;
+      ctx.fillStyle = S.text; ctx.font = GRAFIK_FONT(11); ctx.textAlign = 'left';
+      ctx.fillText(pLabel(r.p).slice(0, 18), 12, yc);
+      // Pausen in der Rotation (6er-Gruppe): Spieler saß draußen, während seine Reihe auf dem Feld stand
+      for (const a of fv) {
+        if (a.draussen !== r.id) continue;
+        const a0 = Math.max(a.t0, T0), a1 = Math.min(a.t1, T1);
+        if (a1 <= a0 || !inR(range, (a0 + a1) / 2)) continue;
+        ctx.save(); ctx.strokeStyle = S.muted; ctx.fillStyle = muster;
+        ctx.fillRect(X(a0), y + 3, X(a1) - X(a0), rowH - 6); ctx.strokeRect(X(a0) + 0.5, y + 3.5, X(a1) - X(a0) - 1, rowH - 7); ctx.restore();
+        hits.push({ x0: X(a0), y0: y, x1: X(a1), y1: y + rowH, tip: `${pLabel(r.p)}: Pause in der Rotation (${lineLabel(a.line)}) ${fmtTime(a.t0)}–${fmtTime(a.t1)}`,
+          titel: `Pause in der Rotation – ${pLabel(r.p)}`, items: [{ span: [a.t0, a.t1], label: `${feldText(a)}` }] });
+      }
+      for (const s of r.schichten) {
+        const lang = s.dauer > grenze;
+        ctx.fillStyle = reiheFarbe(s.key);
+        for (const [t0, t1] of s.teile) ctx.fillRect(X(t0), y + 2, Math.max(1, X(t1) - X(t0)), rowH - 4);
+        if (lang) { ctx.strokeStyle = S.text; ctx.lineWidth = 2; ctx.strokeRect(X(s.t0), y + 2, X(s.t1) - X(s.t0), rowH - 4); ctx.lineWidth = 1; }
+        const kurz = isEinheitKey(s.key) ? s.key : lineShort(s.key);
+        ctx.font = GRAFIK_FONT(9, true);
+        if (X(s.t1) - X(s.t0) > ctx.measureText(kurz).width + 4) { ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.fillText(kurz, (X(s.t0) + X(s.t1)) / 2, yc + 0.5); }
+        hits.push({ x0: X(s.t0), y0: y, x1: Math.max(X(s.t1), X(s.t0) + 2), y1: y + rowH, tip: `${pLabel(r.p)} · ${lineLabel(s.key)} · ${fmtTime(s.t0)}–${fmtTime(s.t1)} · ${Math.round(s.dauer)} s${lang ? ' (lang)' : ''}`,
+          titel: `Schicht ${pLabel(r.p)} ${fmtTime(s.t0)}`, items: [{ span: [s.t0, s.t1], label: `Schicht ${pLabel(r.p)} (${lineLabel(s.key)})` }] });
+      }
+      // Tore / Gegentore des Spielers (auf dem Feld)
+      for (const e of tore) {
+        if (!(e.aufDemFeld || []).includes(r.id)) continue;
+        const x = X(e.time), plus = e.typ === 'tor';
+        ctx.fillStyle = S.bg || S.rand; ctx.beginPath(); ctx.arc(x, yc, 6, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = TEAM_FARBE[plus ? 'ulm' : 'gegner']; ctx.lineWidth = 2; ctx.beginPath();
+        ctx.moveTo(x - 4, yc); ctx.lineTo(x + 4, yc); if (plus) { ctx.moveTo(x, yc - 4); ctx.lineTo(x, yc + 4); } ctx.stroke(); ctx.lineWidth = 1;
+        hits.push({ x0: x - 6, y0: yc - 6, x1: x + 6, y1: yc + 6, tip: `${plus ? 'Tor' : 'Gegentor'} ${fmtTime(e.time)} – ${pLabel(r.p)} auf dem Feld`, titel: plus ? 'Tor' : 'Gegentor', items: [{ ev: e }] });
+      }
+      const sp = st.players[r.id];
+      ctx.fillStyle = S.text; ctx.font = GRAFIK_FONT(11); ctx.textAlign = 'right';
+      ctx.fillText(fmtTime(r.eiszeit), w - 46, yc); ctx.fillText(String(sp ? sp.einsaetze : r.schichten.length), w - 4, yc);
+      y += rowH;
+    }
+  }
+  // Drittelgrenzen und Zeitachse
+  ctx.save(); ctx.setLineDash([4, 3]); ctx.strokeStyle = S.achse;
+  for (const p of periods()) for (const t of [p.t0, p.t1]) {
+    if (t < T0 || t > T1) continue;
+    ctx.beginPath(); ctx.moveTo(Math.round(X(t)) + 0.5, pad.t); ctx.lineTo(Math.round(X(t)) + 0.5, y); ctx.stroke();
+  }
+  ctx.restore();
+  const span = ax.bis - ax.von, tStep = span > 2400 ? 600 : 300;
+  ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(10); ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  for (let u = Math.ceil(ax.von / tStep) * tStep; u <= ax.bis; u += tStep) ctx.fillText(ax.text(u), pad.l + (u - ax.von) / Math.max(1e-9, span) * (w - pad.l - pad.r), y + 6);
+  return hits;
+}
+
+// Teil 2: Schichtlänge vs. Ergebnis. Schichten wie die Kennzahl „Schichtverlauf“ (computeShifts, gleiche Filter);
+// x = Schichtlänge (Netto-Videozeit), y = eigene − Gegner-Schussversuche in der Schicht (leicht gestreut).
+// Hintergrund: Schichtphasen nach Länge; Linie = Mittelwert der Schichten je Phase.
+function schichtPunkte(range, lineFilter) {
+  const periodNr = range && !range.ganzesSpiel ? (periods().find(p => p.t0 === range.t0) || {}).nummer : null;
+  const block = blockModell();
+  const F = ownShots(), A = oppAttempts();
+  return computeShifts().filter(s => (!range || range.ganzesSpiel || s.periode === periodNr)
+    && (!range || !range.sit || sitOf(isEinheitKey(s.key) ? BLOCK_LINE : s.key) === range.sit)
+    && (lineFilter === 'alle' ? !(block && /^A[1-9]$/.test(s.key)) : s.key === lineFilter)) // Blockmodell „alle“: nur V-Sicht (sonst doppelt)
+    .map(s => {
+      const f = F.filter(x => x.time >= s.start && x.time < s.ende), a = A.filter(x => x.time >= s.start && x.time < s.ende);
+      return { s, cf: f.length, ca: a.length, diff: f.length - a.length, items: [...f, ...a].map(x => ({ x })) };
+    });
+}
+
+function zeichneSchichtPunkte(canvas, opts, { range, lineFilter = 'alle' }) {
+  const S = GRAFIK_STIL[opts.stil || 'dunkel'], w = opts.breite;
+  const pts = schichtPunkte(range, lineFilter);
+  if (!pts.length) return zeichneNichtErfasst(canvas, opts, 'keine Schichten in dieser Auswahl');
+  const [g1, g2] = KZ.SCHICHTPHASEN_S;
+  const pad = { l: 44, r: 14, t: 30, b: 34 }, ph = 260, hgt = pad.t + ph + pad.b;
+  const ctx = prepCanvas(canvas, w, hgt, opts.scale);
+  if (S.bg) { ctx.fillStyle = S.bg; ctx.fillRect(0, 0, w, hgt); }
+  const xMax = Math.max(g2 + 30, Math.ceil(Math.max(...pts.map(p => p.s.dauer)) / 15) * 15);
+  const yAbs = Math.max(2, ...pts.map(p => Math.abs(p.diff)));
+  const X = d => pad.l + d / xMax * (w - pad.l - pad.r);
+  const Y = v => pad.t + ph / 2 - v / (yAbs + 0.6) * (ph / 2);
+  // Phasen als Hintergrund mit Beschriftung
+  const phasen = [[0, g1, `0–${g1} s`], [g1, g2, `${g1}–${g2} s`], [g2, xMax, `über ${g2} s`]];
+  phasen.forEach(([a, b, l], i) => {
+    ctx.fillStyle = i % 2 ? S.band : 'rgba(0,0,0,0)'; ctx.fillRect(X(a), pad.t, X(b) - X(a), ph);
+    ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(11, true); ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(l, (X(a) + X(b)) / 2, pad.t + 3);
+  });
+  // Achsen
+  ctx.strokeStyle = S.gitter; ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(10); ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (let v = -yAbs; v <= yAbs; v++) { ctx.beginPath(); ctx.moveTo(pad.l, Y(v) + 0.5); ctx.lineTo(w - pad.r, Y(v) + 0.5); ctx.stroke(); ctx.fillText((v > 0 ? '+' : '') + v, pad.l - 6, Y(v)); }
+  ctx.strokeStyle = S.achse; ctx.beginPath(); ctx.moveTo(pad.l, Y(0) + 0.5); ctx.lineTo(w - pad.r, Y(0) + 0.5); ctx.stroke();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  for (let d = 0; d <= xMax; d += 15) ctx.fillText(d + ' s', X(d), pad.t + ph + 4);
+  ctx.fillText('Schichtlänge (Videozeit ohne Stillstände)', (pad.l + w - pad.r) / 2, pad.t + ph + 18);
+  ctx.save(); ctx.translate(11, pad.t + ph / 2); ctx.rotate(-Math.PI / 2); ctx.textBaseline = 'middle'; ctx.fillText('eigene − Gegner-Schüsse', 0, 0); ctx.restore();
+  // Punkte (gestreut, deterministisch)
+  const hits = [];
+  const streu = i => ((Math.sin(i * 12.9898) * 43758.5453) % 1) * 0.28;
+  pts.forEach((p, i) => {
+    const x = X(p.s.dauer), y = Y(p.diff + streu(i));
+    ctx.fillStyle = TEAM_FARBE.ulm; ctx.globalAlpha = 0.75; ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
+    hits.push({ x0: x - 5, y0: y - 5, x1: x + 5, y1: y + 5, tip: `${lineLabel(p.s.key)} · ${fmtTime(p.s.start)} · ${Math.round(p.s.dauer)} s · Schüsse ${p.cf}:${p.ca}`,
+      titel: `Schicht ${lineLabel(p.s.key)} ${fmtTime(p.s.start)}`, items: [{ span: [p.s.start, p.s.ende], label: `Schicht ${lineLabel(p.s.key)}` }] });
+  });
+  // Mittelwert je Phase
+  ctx.font = GRAFIK_FONT(11, true);
+  phasen.forEach(([a, b]) => {
+    const sel = pts.filter(p => p.s.dauer >= a && (b === xMax ? true : p.s.dauer < b));
+    if (!sel.length) return;
+    const m = sel.reduce((s, p) => s + p.diff, 0) / sel.length;
+    ctx.strokeStyle = S.text; ctx.lineWidth = 2; ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(X(a) + 4, Y(m)); ctx.lineTo(X(b) - 4, Y(m)); ctx.stroke(); ctx.lineWidth = 1;
+    ctx.fillStyle = S.text; ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
+    ctx.fillText(`Ø ${m >= 0 ? '+' : ''}${m.toFixed(2)} (n = ${sel.length})`, X(b) - 6, Y(m) - 3);
+  });
+  return hits;
+}
+
 // Unterreiter „Grafiken“ (Bildschirm). range = Auswertungsbereich inkl. Situation.
 function renderGrafiken(range, pLabel2, st) {
   const out = [];
@@ -8099,8 +8272,28 @@ function renderGrafiken(range, pLabel2, st) {
       grafikCanvas((c, o) => zeichneSpielverlauf(c, o, { range, mass: g.mass, ballbesitz: g.bb }), 1100),
       h('p', { class: 'hint' }, SV_LEGENDE + ' Klick auf einen Abschnitt spielt dessen Schüsse, Klick auf ein Tor das Tor.'))));
   }
+  if (feat('schichtGrafik')) {
+    const g = statsUI.gv;
+    const keys = [...UNIT_KEYS, ...LINES.map(l => l.key)].filter(k => st.lines[k]);
+    if (g.line !== 'alle' && !keys.includes(g.line)) g.line = 'alle';
+    const lineSel = selectEl([['alle', 'Alle Reihen'], ...keys.map(k => [k, lineLabel(k)])], g.line, v => { g.line = v; renderStats(); });
+    out.push(panel(`Schichten${expMark('schichtGrafik')} – ${pLabel2}`, h('div', null,
+      h('div', { class: 'grafikLeiste' }, 'Reihe: ', lineSel),
+      h('h3', null, 'Schicht-Zeitleiste'),
+      grafikCanvas((c, o) => zeichneSchichtZeitleiste(c, o, { st, range, lineFilter: g.line }), 1100),
+      h('p', { class: 'hint' }, SZ_LEGENDE),
+      h('h3', { style: 'margin-top:14px' }, 'Schichtlänge vs. Ergebnis'),
+      grafikCanvas((c, o) => zeichneSchichtPunkte(c, o, { range, lineFilter: g.line }), 1100),
+      h('p', { class: 'hint' }, SP_LEGENDE))));
+  }
   return out;
 }
+const SZ_LEGENDE = 'Eine Zeile pro Feldspieler, gruppiert nach seiner Hauptreihe (meiste Eiszeit). Balken = Schicht (Einsatz) in der Farbe der Reihe, ' +
+  `dicker Rahmen = länger als ${KZ.SCHICHTPHASEN_S[1]} s, schraffiert = Pause in der Rotation (6er-Gruppe). + Tor, − Gegentor (auf dem Feld, ohne Penaltys). ` +
+  'Rechts Eiszeit und Einsätze wie in der Spielertabelle. Klick auf einen Balken spielt die Schicht.';
+const SP_LEGENDE = `Jede Schicht ein Punkt (gleiche Schichten wie „Schichtverlauf“): x = Länge, y = eigene minus Gegner-Schussversuche ` +
+  `in der Schicht (leicht gestreut). Hintergrund: Phasen 0–${KZ.SCHICHTPHASEN_S[0]} s / ${KZ.SCHICHTPHASEN_S[0]}–${KZ.SCHICHTPHASEN_S[1]} s / ` +
+  `über ${KZ.SCHICHTPHASEN_S[1]} s nach Schichtlänge; Linie = Mittelwert je Phase. Blockmodell „Alle Reihen“: Schichten der V-Einheiten und Sonderreihen.`;
 const SV_LEGENDE = 'Kumulierte Schussversuche VfB (blau, durchgezogen) und Gegner (orange, gestrichelt); Tore als Punkt mit Spielstand, ' +
   'Penalty-Tore als Raute. Hintergrund: Überzahl/Unterzahl, Unterbrechungen schraffiert. Band unten: Reihe auf dem Feld (ÜZ/UZ schraffiert; ' +
   'Blockmodell: V und A). Mit Situationsfilter zählen nur Schüsse der Situation, die übrige Zeit ist ausgegraut.';
@@ -8110,6 +8303,10 @@ function grafikBloecke(range, st) {
   const out = [];
   if (feat('spielverlauf')) out.push({ titel: 'Spielverlauf – Corsi (alle Schussversuche)', legende: SV_LEGENDE, breite: 1000,
     zeichne: (c, o) => zeichneSpielverlauf(c, o, { range, mass: 'corsi', ballbesitz: datenlage().d2 }) });
+  if (feat('schichtGrafik')) {
+    out.push({ titel: 'Schicht-Zeitleiste', legende: SZ_LEGENDE, breite: 1000, zeichne: (c, o) => zeichneSchichtZeitleiste(c, o, { st, range }) });
+    out.push({ titel: 'Schichtlänge vs. Ergebnis', legende: SP_LEGENDE, breite: 1000, zeichne: (c, o) => zeichneSchichtPunkte(c, o, { range }) });
+  }
   return out;
 }
 
