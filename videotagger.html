@@ -357,6 +357,8 @@
   .ortDir button.active { background: #3fb6b0; border-color: #3fb6b0; color: #fff; }
   .warnText { color: var(--warn); }
   .ortCanvas { display: block; width: 100%; max-width: 640px; margin: 2px auto 0; cursor: crosshair; }
+  canvas.grafik { display: block; margin: 4px 0; }
+  .grafikLeiste { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-bottom: 6px; }
   .ortBtns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
   .ortBtns button { display: inline-flex; gap: 6px; align-items: center; }
   #ortLast { display: flex; gap: 8px; align-items: center; margin: 0 0 8px; font-size: 13px; color: var(--muted); }
@@ -889,6 +891,7 @@ const KZ = {
   LANGE_PHASE_S: 20,        // „Phasen ≥ 20 s“
   SCHICHTPHASEN_S: [45, 90],// Schichtverlauf: 0–45 s / 45–90 s / über 90 s
   DUO_MIN_S: 180,           // Duos ab 3 min gemeinsamer Spielzeit
+  BB_FENSTER_S: 180,        // Spielverlauf: Ballbesitz-Anteil gleitend über 3 min
   KLEINE_STICHPROBE_S: 120, // Zellen mit < 2 min Spielzeit grau/kursiv
   MIN_N: 5,                 // Quoten mit Stichprobe n < 5 grau
   // Schussarten (Schalter schussartAuto); Zeiten = Videozeit ohne O-Unterbrechungen
@@ -930,6 +933,8 @@ const FEATURES = {
   reihenmodelle:        'experiment', // Auswertungen zu 6er-Gruppen und Blöcken: „Besetzungen“, „Pausen in der Rotation“, Kombinationsmatrix,
                                       // Corsi/Fenwick je Einheit, Passmatrix nach Einheit (die Erfassung selbst ist Standard)
   situationsfilter:     'experiment', // Auswertung: Situation Alle / 5 gegen 5 / Überzahl / Unterzahl (wirkt auf alles, auch Excel)
+  // Update C: Grafiken (Unterreiter „Grafiken“, Excel-Blatt „Grafiken“), alles aus vorhandenen Daten
+  spielverlauf:         'experiment', // kumulierte Schussversuche, Tore, ÜZ/UZ, Unterbrechungen, Band „Reihe auf dem Feld“
 };
 
 // Spielfeld je Spielmodus in Metern (Regeln Floorball Deutschland/IFF). Länge und Breite sind pro Spiel
@@ -6468,7 +6473,9 @@ function berichtChecks(out) {
 // ======================================================================
 
 const statsUI = { period: 'gesamt', sub: 'basis', sit: 'gleich', matrixLine: 'alle', netLine: '1', netMode: 'getrennt',
-  karte: { line: 'alle', spieler: '', sit: 'alle', erg: 'alle' } };
+  karte: { line: 'alle', spieler: '', sit: 'alle', erg: 'alle' }, gv: { mass: 'corsi', bb: false } };
+const GRAFIK_FEATURES = ['spielverlauf'];
+const grafikenAktiv = () => GRAFIK_FEATURES.some(feat);
 
 function renderStats() {
   const root = $('statsView');
@@ -6492,7 +6499,8 @@ function renderStats() {
 
   if (!feat('erweiterteKennzahlen')) statsUI.netSize = 'kontakte';
   const subs = [['basis', 'Übersicht'], ...(feat('erweiterteKennzahlen') ? [['erweitert', 'Erweiterte Kennzahlen' + expMark('erweiterteKennzahlen')]] : []),
-    ...(feat('schussort') ? [['schusskarte', 'Schusskarte' + expMark('schussort')]] : [])];
+    ...(feat('schussort') ? [['schusskarte', 'Schusskarte' + expMark('schussort')]] : []),
+    ...(grafikenAktiv() ? [['grafiken', 'Grafiken β']] : [])];
   if (!subs.some(([v]) => v === statsUI.sub)) statsUI.sub = 'basis';
   const subSeg = subs.length < 2 ? null : h('div', { class: 'seg' },
     subs.map(([v, l]) =>
@@ -6545,6 +6553,10 @@ function renderStats() {
   }
   if (statsUI.sub === 'schusskarte') {
     root.append(...renderSchusskarte(range, pLabel2));
+    return;
+  }
+  if (statsUI.sub === 'grafiken') {
+    root.append(...renderGrafiken(range, pLabel2, st));
     return;
   }
   root.append(
@@ -7757,6 +7769,373 @@ function renderPenaltyTable(range) {
     h('div', { class: 'tableWrap' }, statsTable(cols, list.map(penaltyRow))));
 }
 
+// ======================================================================
+// Grafiken (Update C, Experiment). Keine neue Eingabe: alles aus den erfassten Daten.
+// Eine Zeichenschicht: jede Grafik ist eine Funktion zeichne(canvas, { breite, stil, scale }) → Trefferflächen.
+// Bildschirm: Stil 'dunkel' (grafikCanvas), Excel: Stil 'druck' mit doppelter Auflösung (grafikBild, Blatt „Grafiken“).
+// Trefferfläche: { x0, y0, x1, y1, tip, titel, items } – Tooltip; Klick spielt items (Playlist).
+// ======================================================================
+const TEAM_FARBE = { ulm: '#4b8bd6', gegner: '#d9932b' }; // wie CF/CA im Schichtverlauf: VfB blau, Gegner orange
+const GRAFIK_STIL = {
+  dunkel: { bg: null, text: '#e8eaee', muted: '#9aa3b2', gitter: 'rgba(255,255,255,.10)', achse: 'rgba(255,255,255,.45)',
+    band: 'rgba(255,255,255,.06)', aus: 'rgba(15,17,21,.72)', rand: '#171a20' },
+  druck: { bg: '#ffffff', text: '#1a1a1a', muted: '#666666', gitter: '#e6e6e6', achse: '#888888',
+    band: 'rgba(0,0,0,.05)', aus: 'rgba(255,255,255,.78)', rand: '#ffffff' },
+};
+const GRAFIK_FONT = (px, fett) => `${fett ? '600 ' : ''}${px}px system-ui, "Segoe UI", sans-serif`;
+// Reihen/Einheiten: Farbe + Beschriftung (nie nur Farbe); Über-/Unterzahl zusätzlich schraffiert
+function reiheFarbe(key) {
+  const n = isEinheitKey(key) ? key.slice(1) : key;
+  return { 1: '#6f8fc0', 2: '#5ea47b', 3: '#a07cc5', UEZ: '#c9a227', UEZ2: '#c9a227', UZ: '#c0504d', UZ2: '#c0504d', SPEZ: '#8a8f98' }[n] || '#8a8f98';
+}
+const SIT_FARBE = { uez: 'rgba(201,162,39,.16)', uz: 'rgba(192,80,77,.16)' };
+
+function schraffur(ctx, farbe, d = 6) {
+  const c = document.createElement('canvas');
+  c.width = c.height = d * 2;
+  const x = c.getContext('2d');
+  x.strokeStyle = farbe; x.lineWidth = 1.2;
+  x.beginPath(); x.moveTo(0, d * 2); x.lineTo(d * 2, 0); x.moveTo(-d, d); x.lineTo(d, -d); x.moveTo(d, d * 3); x.lineTo(d * 3, d); x.stroke();
+  const p = ctx.createPattern(c, 'repeat');
+  if (p && p.setTransform) p.setTransform(new DOMMatrix().scale(0.5)); // feiner, unabhängig von der Auflösung
+  return p;
+}
+
+// Bildschirm: Canvas mit Tooltip und Klick (Playlist). Gezeichnet in fester logischer Breite, per CSS skaliert.
+function grafikCanvas(zeichne, breite) {
+  const c = h('canvas', { class: 'grafik' });
+  const hits = zeichne(c, { breite, stil: 'dunkel' }) || [];
+  c.style.width = '100%'; c.style.maxWidth = breite + 'px'; c.style.height = 'auto';
+  const finde = e => {
+    const b = c.getBoundingClientRect(), k = breite / b.width;
+    const x = (e.clientX - b.left) * k, y = (e.clientY - b.top) * k;
+    let best = null;
+    for (const t of hits) {
+      if (x < t.x0 || x > t.x1 || y < t.y0 || y > t.y1) continue;
+      const a = (t.x1 - t.x0) * (t.y1 - t.y0);
+      if (!best || a < best.a) best = { t, a };
+    }
+    return best && best.t;
+  };
+  const spielbar = t => t && t.items && t.items.length && feat('playlist');
+  c.addEventListener('mousemove', e => { const t = finde(e); c.title = t ? t.tip + (spielbar(t) ? '\nKlick: Szenen abspielen' : '') : ''; c.style.cursor = spielbar(t) ? 'pointer' : ''; });
+  c.addEventListener('click', e => { const t = finde(e); if (spielbar(t)) openPlaylist(t.titel || t.tip, t.items); });
+  return c;
+}
+
+// Excel: dieselbe Zeichnung im Druckstil, doppelte Auflösung, als PNG
+function grafikBild(wb, zeichne, breite) {
+  const c = document.createElement('canvas');
+  zeichne(c, { breite, stil: 'druck', scale: 2 });
+  return { id: wb.addImage({ base64: c.toDataURL('image/png'), extension: 'png' }), w: breite, h: parseFloat(c.style.height) };
+}
+
+// „nicht erfasst“ als Bild (gleicher Stil), damit Excel und Bildschirm denselben Hinweis zeigen
+function zeichneNichtErfasst(canvas, opts, text) {
+  const S = GRAFIK_STIL[opts.stil || 'dunkel'], w = opts.breite, hgt = 60;
+  const ctx = prepCanvas(canvas, w, hgt, opts.scale);
+  if (S.bg) { ctx.fillStyle = S.bg; ctx.fillRect(0, 0, w, hgt); }
+  ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(13); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('nicht erfasst – ' + text, w / 2, hgt / 2);
+  return [];
+}
+
+// Welche Daten ein Spiel hat (für „nicht erfasst“)
+function datenlage() {
+  const ketten = chainsSorted();
+  const gs = events.filter(e => e.typ === 'gegnerschuss');
+  const shots = feat('schussort') ? shotList() : [];
+  return {
+    d2: ketten.length > 0,
+    eigeneErgebnisse: ketten.some(c => c.ende === 'schuss' && c.schussErgebnis),
+    gegnerErgebnisse: feat('gegnerschussErgebnis') && gs.some(e => e.ergebnis),
+    orte: shots.some(s => s.geo && s.geo.zone),
+    drittel: periods().length > 0,
+  };
+}
+
+// Zeitachse: Videozeit oder (Schalter spielzeitGeschaetzt) geschätzte Spielzeit – Netto-Videozeit je Drittel × Faktor.
+// Pausen zwischen den Dritteln und Stillstände fallen dann weg.
+function zeitAchse(t0, t1) {
+  const pf = feat('spielzeitGeschaetzt') ? periodFactors() : [];
+  if (!pf.length) return { f: t => t, von: t0, bis: t1, geschaetzt: false, text: t => fmtTime(t) };
+  const still = stillstaende();
+  const f = t => pf.reduce((s, p) => {
+    const e = Math.min(t, p.t1);
+    return e <= p.t0 ? s : s + p.faktor * ((e - p.t0) - overlapWith(p.t0, e, still));
+  }, 0);
+  return { f, von: f(t0), bis: f(t1), geschaetzt: true, text: u => fmtTime(u) };
+}
+
+// Wer wann auf dem Feld stand: Abschnitte von Wechsel zu Wechsel (ganze Reihe bzw. im Blockmodell V und A)
+function feldVerlauf() {
+  const s = newLineupState(), out = [];
+  let cur = null;
+  const sig = () => [s.line, s.draussen, s.einheiten && s.einheiten.v, s.einheiten && s.einheiten.a].join('|');
+  for (const ev of events) {
+    const vor = sig();
+    applyLineupEvent(s, ev);
+    if (sig() === vor) continue;
+    if (cur) cur.t1 = ev.time;
+    cur = s.line ? { t0: ev.time, t1: null, line: s.line, draussen: s.draussen, einheiten: s.einheiten ? { ...s.einheiten } : null } : null;
+    if (cur) out.push(cur);
+  }
+  if (cur) cur.t1 = Math.max(cur.t0, videoEnd());
+  return out;
+}
+const feldText = a => a.einheiten ? blockText(a.einheiten) : lineLabel(a.line) + (a.draussen ? ` ohne ${nr(a.draussen)}` : '');
+
+// Ballbesitz-Anteil gleitend (Fenster KZ.BB_FENSTER_S), nur innerhalb der Abdeckung von Durchgang 2
+function ballbesitzGleitend(t0, t1, schritt = 10) {
+  const cov = d2Abdeckung(), still = stillstaende();
+  const ketten = chainsSorted().map(c => [c.tStart, c.tEnde ?? c.tStart]);
+  const halb = KZ.BB_FENSTER_S / 2, out = [];
+  for (let t = t0; t <= t1; t += schritt) {
+    if (still.some(([a, b]) => t > a && t < b)) continue; // im Stillstand kein Messpunkt (auf der Spielzeit-Achse sonst senkrechte Sprünge)
+    const r = cov.find(r => t >= r.t0 && t <= r.t1);
+    if (!r) { out.push(null); continue; }
+    const a = Math.max(r.t0, t - halb), b = Math.min(r.t1, t + halb);
+    const netto = (b - a) - overlapWith(a, b, still);
+    if (netto < 30) { out.push(null); continue; }
+    const bb = ketten.reduce((s, [k0, k1]) => s + Math.max(0, Math.min(b, k1) - Math.max(a, k0)) - overlapWith(Math.max(a, k0), Math.max(Math.max(a, k0), Math.min(b, k1)), still), 0);
+    out.push({ t, anteil: Math.min(1, bb / netto) });
+  }
+  return out;
+}
+
+const SV_MASSE = [
+  ['corsi', 'Corsi (alle Schussversuche)'],
+  ['fenwick', 'Fenwick (ohne geblockte)'],
+  ['aufsTor', 'aufs Tor (inkl. Tore)'],
+];
+// Schussversuche je Team für die Spielverlaufs-Linien; null = für diese Seite nicht erfasst
+function svSchuesse(mass, range, dl) {
+  const F = ownShots().filter(x => inR(range, x.time)), A = oppAttempts().filter(x => inR(range, x.time));
+  if (mass === 'corsi') return { ulm: F, gegner: A };
+  const ergF = x => x.erg, ergA = x => x.tor ? 'tor' : x.ev.ergebnis || null;
+  if (mass === 'fenwick') return {
+    ulm: dl.eigeneErgebnisse ? F.filter(x => ergF(x) && ergF(x) !== 'geblockt') : null,
+    gegner: dl.gegnerErgebnisse ? A.filter(x => ergA(x) && ergA(x) !== 'geblockt') : null };
+  return {
+    ulm: dl.eigeneErgebnisse ? F.filter(x => ergF(x) === 'tor' || ergF(x) === 'gehalten') : null,
+    gegner: dl.gegnerErgebnisse ? A.filter(x => ergA(x) === 'tor' || ergA(x) === 'gehalten') : null };
+}
+
+// Teil 1: Spielverlauf. range = Auswertungsbereich (Drittel und/oder Situation), mass = corsi | fenwick | aufsTor
+function zeichneSpielverlauf(canvas, opts, { range, mass = 'corsi', ballbesitz = false }) {
+  const S = GRAFIK_STIL[opts.stil || 'dunkel'], w = opts.breite;
+  const dl = datenlage();
+  const ganz = !range || range.ganzesSpiel;
+  const T0 = ganz ? 0 : range.t0, T1 = ganz ? videoEnd() : range.t1;
+  if (!(T1 > T0)) return zeichneNichtErfasst(canvas, opts, 'keine Ereignisse');
+  const block = blockModell();
+  const ax = zeitAchse(T0, T1);
+  const pad = { l: 42, r: ballbesitz ? 44 : 14, t: 30, b: 26 }, plotH = 250, bandH = 18, bandGap = 6;
+  const nB = block ? 2 : 1;
+  const hgt = pad.t + plotH + bandGap + nB * (bandH + 2) + pad.b;
+  const ctx = prepCanvas(canvas, w, hgt, opts.scale);
+  if (S.bg) { ctx.fillStyle = S.bg; ctx.fillRect(0, 0, w, hgt); }
+  const X = t => pad.l + (ax.f(Math.min(Math.max(t, T0), T1)) - ax.von) / Math.max(1e-9, ax.bis - ax.von) * (w - pad.l - pad.r);
+  const sch = svSchuesse(mass, range, dl);
+  const maxN = Math.max(1, ...['ulm', 'gegner'].map(k => sch[k] ? sch[k].length : 0));
+  const yMax = Math.max(5, Math.ceil(maxN / 5) * 5);
+  const Y = n => pad.t + plotH * (1 - n / yMax);
+  const yBand = pad.t + plotH + bandGap;
+  const hits = [];
+
+  // Hintergrund: Über-/Unterzahl (Band mit Kürzel), Stillstände (schraffiert)
+  const fv = feldVerlauf().filter(a => a.t1 > T0 && a.t0 < T1);
+  for (const a of fv) {
+    const sit = sitOf(a.einheiten ? BLOCK_LINE : a.line);
+    if (!SIT_FARBE[sit]) continue;
+    const x0 = X(a.t0), x1 = X(a.t1);
+    ctx.fillStyle = SIT_FARBE[sit]; ctx.fillRect(x0, pad.t, x1 - x0, plotH);
+    if (x1 - x0 > 16) { ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(10); ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(sit === 'uez' ? 'ÜZ' : 'UZ', (x0 + x1) / 2, pad.t + 2); }
+  }
+  const muster = schraffur(ctx, S.achse);
+  if (!ax.geschaetzt) for (const [a, b] of stillstaende()) { // geschätzte Spielzeit: Stillstände sind herausgerechnet
+    if (b <= T0 || a >= T1) continue;
+    const x0 = X(a), x1 = X(Math.min(b, T1));
+    if (x1 - x0 < 0.5) continue;
+    ctx.save(); ctx.globalAlpha = 0.5; ctx.fillStyle = muster; ctx.fillRect(x0, pad.t, x1 - x0, plotH); ctx.restore();
+  }
+  // Gitter und Achsen
+  ctx.strokeStyle = S.gitter; ctx.lineWidth = 1; ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(10);
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  const yStep = yMax <= 10 ? 2 : yMax <= 30 ? 5 : 10;
+  for (let n = 0; n <= yMax; n += yStep) {
+    ctx.beginPath(); ctx.moveTo(pad.l, Y(n) + 0.5); ctx.lineTo(w - pad.r, Y(n) + 0.5); ctx.stroke();
+    ctx.fillText(String(n), pad.l - 6, Y(n));
+  }
+  // Zeit-Beschriftung alle 5 bzw. 10 Minuten der Achse
+  const span = ax.bis - ax.von, tStep = span > 2400 ? 600 : 300;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  for (let u = Math.ceil(ax.von / tStep) * tStep; u <= ax.bis; u += tStep) {
+    const x = pad.l + (u - ax.von) / Math.max(1e-9, span) * (w - pad.l - pad.r);
+    ctx.fillText(ax.text(u), x, hgt - pad.b + 6);
+  }
+  // Drittelgrenzen
+  ctx.save(); ctx.setLineDash([4, 3]); ctx.strokeStyle = S.achse;
+  for (const p of periods()) {
+    for (const t of [p.t0, p.t1]) {
+      if (t < T0 || t > T1) continue;
+      ctx.beginPath(); ctx.moveTo(Math.round(X(t)) + 0.5, pad.t); ctx.lineTo(Math.round(X(t)) + 0.5, yBand + nB * (bandH + 2)); ctx.stroke();
+    }
+    if (p.t0 >= T0 && p.t0 < T1) { ctx.fillStyle = S.muted; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText(periodLabel(p.nummer), X(p.t0) + 4, pad.t + 12); }
+  }
+  ctx.restore();
+
+  // Situationsfilter: übrige Zeit ausgegraut
+  if (range && range.sit) {
+    ctx.fillStyle = S.aus;
+    let lastEnd = T0;
+    const passt = fv.filter(a => sitOf(a.einheiten ? BLOCK_LINE : a.line) === range.sit);
+    for (const a of passt) { if (a.t0 > lastEnd) ctx.fillRect(X(lastEnd), pad.t, X(a.t0) - X(lastEnd), plotH); lastEnd = Math.max(lastEnd, a.t1); }
+    if (lastEnd < T1) ctx.fillRect(X(lastEnd), pad.t, X(T1) - X(lastEnd), plotH);
+  }
+
+  // Ballbesitz-Anteil gleitend (rechte Achse 0–100 %), nur wo Durchgang 2 erfasst ist
+  if (ballbesitz && dl.d2) {
+    const bb = ballbesitzGleitend(T0, T1);
+    const Yp = p => pad.t + plotH * (1 - p);
+    ctx.save(); ctx.strokeStyle = S.muted; ctx.lineWidth = 1; ctx.setLineDash([2, 2]);
+    ctx.beginPath(); let on = false;
+    for (const p of bb) { if (!p) { on = false; continue; } const x = X(p.t), y = Yp(p.anteil); if (on) ctx.lineTo(x, y); else { ctx.moveTo(x, y); on = true; } }
+    ctx.stroke(); ctx.restore();
+    ctx.fillStyle = S.muted; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.font = GRAFIK_FONT(10);
+    for (const p of [0, 0.5, 1]) ctx.fillText(Math.round(p * 100) + ' %', w - pad.r + 5, Yp(p));
+  }
+
+  // Kumulierte Linien (Stufen); Gegner zusätzlich gestrichelt
+  const stufen = (list, farbe, strich) => {
+    ctx.save(); ctx.strokeStyle = farbe; ctx.lineWidth = 2; if (strich) ctx.setLineDash([6, 3]);
+    ctx.beginPath(); ctx.moveTo(X(T0), Y(0));
+    list.forEach((x, i) => { ctx.lineTo(X(x.time), Y(i)); ctx.lineTo(X(x.time), Y(i + 1)); });
+    ctx.lineTo(X(T1), Y(list.length)); ctx.stroke(); ctx.restore();
+  };
+  const anzahlBis = (list, t) => list ? list.filter(x => x.time <= t + 1e-9).length : 0;
+  if (sch.gegner) stufen(sch.gegner, TEAM_FARBE.gegner, true);
+  if (sch.ulm) stufen(sch.ulm, TEAM_FARBE.ulm, false);
+
+  // Tore als Marker auf der eigenen Linie (Kreis mit Spielstand), Penalty-Tore als hohle Raute
+  const tore = events.filter(e => (e.typ === 'tor' || e.typ === 'gegentor') && inR(range, e.time));
+  for (const e of tore) {
+    const team = e.typ === 'tor' ? 'ulm' : 'gegner', list = sch[team];
+    const x = X(e.time), y = Y(list ? anzahlBis(list, e.time) : 0);
+    const stand = `${events.filter(g => g.typ === 'tor' && g.time <= e.time).length}:${events.filter(g => g.typ === 'gegentor' && g.time <= e.time).length}`;
+    ctx.save();
+    if (e.penalty) {
+      ctx.strokeStyle = TEAM_FARBE[team]; ctx.lineWidth = 2; ctx.fillStyle = S.bg || S.rand;
+      ctx.beginPath(); ctx.moveTo(x, y - 7); ctx.lineTo(x + 7, y); ctx.lineTo(x, y + 7); ctx.lineTo(x - 7, y); ctx.closePath(); ctx.fill(); ctx.stroke();
+    } else {
+      ctx.fillStyle = TEAM_FARBE[team]; ctx.strokeStyle = S.bg || '#ffffff'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    ctx.fillStyle = S.text; ctx.font = GRAFIK_FONT(10, true); ctx.textAlign = 'center'; ctx.textBaseline = team === 'ulm' ? 'bottom' : 'top';
+    ctx.fillText((e.penalty ? 'P ' : '') + stand, x, team === 'ulm' ? y - 8 : y + 8);
+    ctx.restore();
+    hits.push({ x0: x - 8, y0: y - 8, x1: x + 8, y1: y + 8, tip: `${e.typ === 'tor' ? 'Tor' : 'Gegentor'}${e.penalty ? ' (Penalty)' : ''} ${stand} · ${fmtTime(e.time)}`,
+      titel: `${e.typ === 'tor' ? 'Tor' : 'Gegentor'} ${stand}`, items: [{ ev: e }] });
+  }
+
+  // Band „Reihe auf dem Feld“ (Blockmodell: Verteidigung und Angriff); Abschnitt anklickbar
+  const baender = block ? [['v', 'V'], ['a', 'A']] : [[null, 'Reihe']];
+  baender.forEach(([kind, kurz], bi) => {
+    const y0 = yBand + bi * (bandH + 2);
+    ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(10); ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    ctx.fillText(kurz, pad.l - 6, y0 + bandH / 2);
+    for (const a of fv) {
+      const key = a.einheiten && kind ? a.einheiten[kind] : a.line;
+      const x0 = X(a.t0), x1 = X(a.t1);
+      if (x1 - x0 < 0.3) continue;
+      ctx.fillStyle = reiheFarbe(key); ctx.fillRect(x0, y0, x1 - x0, bandH);
+      if (sitOf(a.einheiten ? BLOCK_LINE : a.line) !== 'gleich') { ctx.fillStyle = schraffur(ctx, 'rgba(0,0,0,.35)'); ctx.fillRect(x0, y0, x1 - x0, bandH); }
+      ctx.strokeStyle = S.rand; ctx.lineWidth = 1; ctx.strokeRect(x0, y0, x1 - x0, bandH);
+      const kurzText = isEinheitKey(key) ? key : lineShort(key);
+      ctx.font = GRAFIK_FONT(10, true);
+      if (x1 - x0 > ctx.measureText(kurzText).width + 4) { ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.fillText(kurzText, (x0 + x1) / 2, y0 + bandH / 2 + 0.5); }
+    }
+  });
+  // Abschnitte (Wechsel bis Wechsel): Tooltip mit Reihe und Schüssen; Klick spielt die Schüsse des Abschnitts
+  for (const a of fv) {
+    const x0 = X(a.t0), x1 = X(a.t1);
+    if (x1 - x0 < 1) continue;
+    const imA = x => x.time >= a.t0 && x.time < a.t1;
+    const f = (sch.ulm || []).filter(imA), g = (sch.gegner || []).filter(imA);
+    hits.push({ x0, y0: pad.t, x1, y1: yBand + nB * (bandH + 2), tip: `${feldText(a)} · ${fmtTime(a.t0)}–${fmtTime(a.t1)} · Schüsse ${f.length}:${g.length}`,
+      titel: `Schüsse ${feldText(a)} ${fmtTime(a.t0)}–${fmtTime(a.t1)}`, items: [...f, ...g].map(x => ({ x })) });
+  }
+
+  // Legende oben
+  ctx.font = GRAFIK_FONT(11); ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  let lx = pad.l;
+  const leg = (zeichneSym, text) => { zeichneSym(lx, 12); lx += 22; ctx.fillStyle = S.text; ctx.fillText(text, lx, 12); lx += ctx.measureText(text).width + 16; };
+  const name = SV_MASSE.find(m => m[0] === mass)[1].split(' (')[0];
+  const linie = (farbe, strich) => (x, y) => { ctx.save(); ctx.strokeStyle = farbe; ctx.lineWidth = 2; if (strich) ctx.setLineDash([6, 3]); ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 18, y); ctx.stroke(); ctx.restore(); };
+  leg(linie(TEAM_FARBE.ulm), `VfB ${name}: ${sch.ulm ? sch.ulm.length : 'nicht erfasst'}`);
+  leg(linie(TEAM_FARBE.gegner, true), `Gegner: ${sch.gegner ? sch.gegner.length : 'nicht erfasst'}`);
+  leg((x, y) => { ctx.fillStyle = S.muted; ctx.beginPath(); ctx.arc(x + 9, y, 5, 0, Math.PI * 2); ctx.fill(); }, 'Tor (Spielstand)');
+  leg((x, y) => { ctx.strokeStyle = S.muted; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x + 9, y - 5); ctx.lineTo(x + 14, y); ctx.lineTo(x + 9, y + 5); ctx.lineTo(x + 4, y); ctx.closePath(); ctx.stroke(); }, 'Penalty');
+  leg((x, y) => { ctx.fillStyle = SIT_FARBE.uez; ctx.fillRect(x, y - 6, 18, 12); ctx.fillStyle = SIT_FARBE.uz; ctx.fillRect(x + 9, y - 6, 9, 12); }, 'ÜZ / UZ');
+  if (!ax.geschaetzt) leg((x, y) => { ctx.save(); ctx.globalAlpha = 0.6; ctx.fillStyle = muster; ctx.fillRect(x, y - 6, 18, 12); ctx.restore(); }, feat('autoTorPause') ? 'Unterbrechung / Tor-Pause' : 'Unterbrechung');
+  if (ballbesitz) leg(dl.d2 ? linie(S.muted, true) : () => {}, dl.d2 ? `Ballbesitz ${Math.round(KZ.BB_FENSTER_S / 60)} min gleitend` : 'Ballbesitz: nicht erfasst');
+  ctx.fillStyle = S.muted; ctx.textAlign = 'right';
+  ctx.fillText(ax.geschaetzt ? 'x: geschätzte Spielzeit (ohne Stillstände)' : 'x: Videozeit', w - pad.r, 12);
+  return hits;
+}
+
+// Unterreiter „Grafiken“ (Bildschirm). range = Auswertungsbereich inkl. Situation.
+function renderGrafiken(range, pLabel2, st) {
+  const out = [];
+  const dl = datenlage();
+  if (feat('spielverlauf')) {
+    const g = statsUI.gv;
+    const masse = SV_MASSE.map(([k, l]) => [k, l + (k !== 'corsi' && !(dl.eigeneErgebnisse && dl.gegnerErgebnisse) ? ' – teils nicht erfasst' : '')]);
+    out.push(panel(`Spielverlauf${expMark('spielverlauf')} – ${pLabel2}`, h('div', null,
+      h('div', { class: 'grafikLeiste' },
+        selectEl(masse, g.mass, v => { g.mass = v; renderStats(); }),
+        h('label', { class: 'hint' }, h('input', { type: 'checkbox', checked: g.bb, onchange: e => { g.bb = e.target.checked; renderStats(); } }),
+          ` Ballbesitz-Anteil (${Math.round(KZ.BB_FENSTER_S / 60)} min gleitend)` + (dl.d2 ? '' : ' – nicht erfasst'))),
+      grafikCanvas((c, o) => zeichneSpielverlauf(c, o, { range, mass: g.mass, ballbesitz: g.bb }), 1100),
+      h('p', { class: 'hint' }, SV_LEGENDE + ' Klick auf einen Abschnitt spielt dessen Schüsse, Klick auf ein Tor das Tor.'))));
+  }
+  return out;
+}
+const SV_LEGENDE = 'Kumulierte Schussversuche VfB (blau, durchgezogen) und Gegner (orange, gestrichelt); Tore als Punkt mit Spielstand, ' +
+  'Penalty-Tore als Raute. Hintergrund: Überzahl/Unterzahl, Unterbrechungen schraffiert. Band unten: Reihe auf dem Feld (ÜZ/UZ schraffiert; ' +
+  'Blockmodell: V und A). Mit Situationsfilter zählen nur Schüsse der Situation, die übrige Zeit ist ausgegraut.';
+
+// Excel: alle aktiven Grafiken als Blöcke [{ titel, legende, zeichne, breite }]
+function grafikBloecke(range, st) {
+  const out = [];
+  if (feat('spielverlauf')) out.push({ titel: 'Spielverlauf – Corsi (alle Schussversuche)', legende: SV_LEGENDE, breite: 1000,
+    zeichne: (c, o) => zeichneSpielverlauf(c, o, { range, mass: 'corsi', ballbesitz: datenlage().d2 }) });
+  return out;
+}
+
+// Excel-Blatt „Grafiken“: je Grafik ein Block mit Titel und Kurzlegende, A4 quer, Seitenumbruch danach
+function buildGrafikenSheet(wb, range, st) {
+  const bloecke = grafikBloecke(range, st);
+  if (!bloecke.length) return null;
+  const ws = wb.addWorksheet('Grafiken', { views: [{ zoomScale: 90, showGridLines: false }],
+    pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0,
+      margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 } } });
+  const put = (r, c, value, style = {}) => Object.assign(ws.getCell(r, c), { value }, style);
+  put(1, 1, 'Grafiken β', { font: xlFont({ bold: true }) });
+  put(2, 1, 'Alle Grafiken aus den erfassten Daten berechnet (keine zusätzliche Eingabe). „nicht erfasst“ = dem Spiel fehlen die nötigen Daten.',
+    { font: xlFont({ italic: true, color: xlArgb(XL.MUTED) }) });
+  let r = 4;
+  for (const b of bloecke) {
+    put(r, 1, b.titel, { font: xlFont({ bold: true, size: 13 }) });
+    put(r + 1, 1, b.legende, { font: xlFont({ italic: true, color: xlArgb(XL.MUTED) }) });
+    const img = grafikBild(wb, b.zeichne, b.breite);
+    ws.addImage(img.id, { tl: { col: 0, row: r + 1 }, ext: { width: img.w, height: img.h } }); // tl.row 0-basiert = Zeile r + 2
+    r += 2 + Math.ceil(img.h / 20) + 1;
+    ws.getRow(r - 1).addPageBreak();
+  }
+  return ws;
+}
+
 function renderMatrix(st) {
   const { order, m, total } = matrixData(st, statsUI.matrixLine);
   if (!order.length) return h('p', { class: 'placeholder' }, 'Keine Pässe für diese Auswahl.');
@@ -8809,6 +9188,7 @@ async function buildWorkbook() {
   if (feat('kennzahlenExport')) for (const [name, render, hint] of KZ_SHEETS) buildKzSheet(wb, name, render, hint, blocks);
   if (feat('schussort')) { buildSchusskartenSheet(wb, gesamt); buildShotsSheet(wb, gesamtRange); }
   if (feat('reihenmodelle') && blockModell()) buildKombiSheet(wb, blocks);
+  if (grafikenAktiv()) buildGrafikenSheet(wb, gesamtRange, gesamt);
   buildEventSheet(wb, gesamtRange);
   if (gesamtRange) markSituationWorkbook(wb);
   if (modus() === 'experiment') markExperimentWorkbook(wb);
