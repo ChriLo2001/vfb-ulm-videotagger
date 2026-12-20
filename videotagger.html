@@ -201,6 +201,11 @@
   .reihenGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
   .reiheCard { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
   .reiheCard.special { border-style: dashed; }
+  .reiheCard.einheit.v { border-left: 3px solid var(--blue); }
+  table.kombiMatrix td.kombi, table.kombiMatrix td.zero { text-align: center; line-height: 1.35; }
+  table.kombiMatrix .pos { color: var(--ok, #2e7d32); } table.kombiMatrix .neg { color: var(--warn); }
+  table.kombiMatrix a.clk { cursor: pointer; text-decoration: underline dotted; }
+  .reiheCard h3 .uName { width: 130px; font-size: 12px; padding: 1px 4px; margin-left: 4px; font-weight: normal; }
   .slot { display: grid; grid-template-columns: 52px 1fr; gap: 6px; align-items: center; margin-bottom: 5px; }
   .slot.bullyRow { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
   .formCols { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
@@ -772,6 +777,18 @@ const LINES = [
 ];
 const lineDef = key => LINES.find(l => l.key === key);
 const GRUPPEN_LINES = ['1', '2', '3']; // diese Reihen können 6er-Gruppen sein (ein Mitglied mehr als Positionen)
+// Blockmodell (game.reihenmodell = 'bloecke'): Verteidiger- und Angriffs-Einheiten wechseln getrennt.
+// Ein Wechsel im Blockmodell hat reihe = BLOCK_LINE (Situation: gleiche Stärke), einheiten { v, a } und gewechselt [].
+// ÜZ, UZ, Spezial bleiben komplette Reihen. Positionen der Verteidiger-Einheit: V_POS, alle anderen = Angriff.
+const BLOCK_LINE = 'B';
+const V_POS = ['LV', 'RV', 'D'];
+const EINHEIT_ARTEN = [
+  { kind: 'v', prefix: 'V', label: 'Verteidigung', tasten: ['q', 'w', 'e'] },
+  { kind: 'a', prefix: 'A', label: 'Angriff', tasten: ['1', '2', '3'] },
+];
+const MAX_EINHEITEN = 3; // je Art (Tasten 1–3 bzw. Q W E)
+// Auswertung im Blockmodell: 'v' bzw. 'a' = die Einheit dieser Art gilt als „Reihe auf dem Feld“ (siehe computeStats)
+let einheitSicht = null;
 const linesOfSit = sit => LINES.filter(l => l.sit === sit).map(l => l.key);
 // Optionale Reihe (ÜZ 2/UZ 2) ist in Gebrauch, wenn sie im Setup, in einer Besetzung oder einem Wechsel vorkommt
 function lineInUse(key) {
@@ -1156,6 +1173,26 @@ function normalizeGame(g) {
     reihen[l.key] = def;
   }
   out.reihen = reihen;
+  // Blockmodell: Modell nur speichern, wenn „bloecke“; Einheiten an die Formation des Modus anpassen
+  if (out.reihenmodell !== 'bloecke') delete out.reihenmodell;
+  if (out.einheiten || out.reihenmodell) out.einheiten = normEinheiten(out.einheiten, modeF);
+  else delete out.einheiten;
+  return out;
+}
+
+// Einheiten vollständig machen (je Art mind. 1, höchstens MAX_EINHEITEN) und an die Formation f anpassen
+function normEinheiten(E, f) {
+  const out = {};
+  for (const { kind, prefix } of EINHEIT_ARTEN) {
+    const pos = einheitPos(kind, f);
+    const list = (E && Array.isArray(E[kind]) ? E[kind] : []).slice(0, MAX_EINHEITEN);
+    const n = Math.max(list.length, kind === 'v' ? 2 : 3);
+    out[kind] = Array.from({ length: Math.min(n, MAX_EINHEITEN) }, (_, i) => {
+      const u = list[i] || {}, old = Array.isArray(u.slots) ? u.slots : [];
+      return { key: prefix + (i + 1), name: typeof u.name === 'string' ? u.name : '',
+        slots: pos.map(p => ({ pos: p, id: (old.find(s => s.pos === p) || {}).id || null })) };
+    });
+  }
   return out;
 }
 
@@ -1216,9 +1253,10 @@ const nr = id => { const p = findPlayer(id); return p ? (p.nummer ? '#' + p.numm
 const byNumber = (a, b) => ((parseInt(a.nummer) || 999) - (parseInt(b.nummer) || 999)) || a.name.localeCompare(b.name);
 const fieldPlayers = () => game.kader.filter(p => p.position !== 'TW').sort(byNumber);
 const goalies = () => game.kader.filter(p => p.position === 'TW').sort(byNumber);
-const lineLabel = key => (LINES.find(l => l.key === key) || { label: '–' }).label;
-// Kurzform für Tabellen: R1, R2, R3, ÜZ, UZ, Spez.
-const lineShort = key => (lineDef(key) || {}).short || 'R' + key;
+const lineLabel = key => key === BLOCK_LINE ? 'Blöcke' : isEinheitKey(key) ? einheitName(key)
+  : (LINES.find(l => l.key === key) || { label: '–' }).label;
+// Kurzform für Tabellen: R1, R2, R3, ÜZ, UZ, Spez. (Einheiten: ihr Name)
+const lineShort = key => isEinheitKey(key) ? einheitName(key) : (lineDef(key) || {}).short || 'R' + key;
 const allPlayerOptions = () => [...fieldPlayers(), ...goalies()].map(p => [p.id, pLabel(p)]);
 
 // ======================================================================
@@ -1332,17 +1370,19 @@ function changed() {
 // ======================================================================
 
 // Feldbesetzung: gemeinsamer Zustand für lineupAt und die Auswertung
-// draussen: 6er-Gruppe – wer in dieser Schicht draußen sitzt (sonst null)
-const newLineupState = () => ({ line: null, slots: [], ohneTorwart: false, torwart: game.torwartStart, draussen: null });
+// draussen: 6er-Gruppe – wer in dieser Schicht draußen sitzt (sonst null); einheiten: Blockmodell { v, a } (sonst null)
+const newLineupState = () => ({ line: null, slots: [], ohneTorwart: false, torwart: game.torwartStart, draussen: null, einheiten: null });
 
 const slotsOf = def => def.slots.filter(s => s.id).map(s => ({ pos: s.pos, id: s.id }));
 
 function applyLineupEvent(s, ev) {
   if (ev.typ === 'wechsel') {
-    s.line = ev.reihe;
+    // Auswertung im Blockmodell: aus Sicht der Verteidigung bzw. des Angriffs ist die Einheit die „Reihe“
+    s.line = ev.einheiten && einheitSicht ? ev.einheiten[einheitSicht] : ev.reihe;
     s.slots = ev.spieler.map(x => ({ pos: x.pos, id: x.id }));
     s.ohneTorwart = !!ev.ohneTorwart;
     s.draussen = ev.draussen || null;
+    s.einheiten = ev.einheiten || null;
   } else if (ev.typ === 'einzelwechsel') {
     if (ev.raus === s.torwart) s.torwart = ev.rein;
     else {
@@ -1353,6 +1393,9 @@ function applyLineupEvent(s, ev) {
     // Neue Drittel-Besetzung gilt auch für die Reihe, die gerade auf dem Feld steht
     s.slots = lineSpieler(ev.reihen[s.line], s.draussen);
     s.ohneTorwart = !!ev.reihen[s.line].ohneTorwart;
+  } else if (ev.typ === 'aufstellung' && s.einheiten && ev.einheiten) {
+    // Blockmodell: neue Drittel-Besetzung gilt auch für die Einheiten auf dem Feld
+    s.slots = blockSpieler(ev.einheiten, s.einheiten);
   }
 }
 
@@ -1433,7 +1476,8 @@ const lineSig = lu => lu.line + ':' + lu.slots.map(s => s.id).join(',');
 
 function bullyPlayer(lu) {
   if (bullyPick && bullyPick.sig === lineSig(lu) && lu.slots.some(s => s.id === bullyPick.id)) return bullyPick.id;
-  const bullyPos = lu.line && lineDefAt(lu.t, lu.line).bully;
+  // Blockmodell: Bullyposition der Formation (z. B. TOP)
+  const bullyPos = lu.einheiten ? formationFor(null).bully : lu.line && (lineDefAt(lu.t, lu.line) || {}).bully;
   const s = bullyPos && lu.slots.find(s => s.pos === bullyPos);
   return s ? s.id : null;
 }
@@ -1447,11 +1491,12 @@ function toggleBullyPick(id) {
 function describe(ev) {
   switch (ev.typ) {
     case 'wechsel':
+      if (ev.einheiten) return `${blockText(ev.einheiten)} (neu: ${(ev.gewechselt || []).map(k => einheitName(ev.einheiten[k])).join(' + ')}): ${ev.spieler.map(s => nr(s.id)).join(' · ')}`;
       return `${lineLabel(ev.reihe)}${ev.draussen ? ` (ohne ${nr(ev.draussen)})` : ''}: ${ev.spieler.map(s => nr(s.id)).join(' · ')}${ev.ohneTorwart ? ' (ohne TW)' : ''}`;
     case 'einzelwechsel':
       return `${pl(ev.raus)} raus → ${pl(ev.rein)} rein`;
     case 'gegnerschuss':
-      return (ev.reiheAufFeld ? `gegen ${lineLabel(ev.reiheAufFeld)}` : 'keine Reihe auf dem Feld') +
+      return (ev.reiheAufFeld === BLOCK_LINE ? `gegen ${lineText(lineupAt(ev.time))}` : ev.reiheAufFeld ? `gegen ${lineLabel(ev.reiheAufFeld)}` : 'keine Reihe auf dem Feld') +
         (feat('gegnerschussErgebnis') && ev.ergebnis
           ? ` · ${oppResultLabel(ev.ergebnis)}${ev.ergebnis === 'geblockt' ? ' · ' + (ev.blocker ? pl(ev.blocker) : 'Blocker ?') : ''}` : '');
     case 'tor':
@@ -1478,6 +1523,8 @@ function describe(ev) {
     case 'unterbrechung':
       return `${ev.art === 'beginn' ? 'Beginn' : 'Ende'} ${grund(ev.grund).label}`;
     case 'aufstellung':
+      if (ev.einheiten) return `${periodLabel(ev.drittel)}: ` + [...ev.einheiten.v, ...ev.einheiten.a]
+        .map(u => `${einheitName(u.key)} ${u.slots.map(s => nr(s.id)).join('·') || '–'}`).join(' | ');
       return `${periodLabel(ev.drittel)}: ` + LINES.filter(l => !l.special && ev.reihen[l.key])
         .map(l => `${lineShort(l.key)} ${slotsOf(ev.reihen[l.key]).map(s => nr(s.id)).join('·') || '–'}`).join(' | ');
     case 'ballbesitz':
@@ -1497,6 +1544,82 @@ function record(ev, flashText) {
   flash(flashText);
   $('lastAction').textContent = `${fmtTime(ev.time, true)} · ${TYPES[ev.typ].label} – ${describe(ev)}`;
   return ev;
+}
+
+// ---------- Blockmodell: Verteidiger- und Angriffs-Einheiten (Erfassung = Standard) ----------
+// game.einheiten = { v: [{ key: 'V1', name, slots: [{ pos, id }] }], a: [...] }; Drittel-Besetzungen
+// („aufstellung“) tragen eine eigene Kopie in einheiten. Die Positionen kommen aus der Formation des Modus.
+const blockModell = () => game.reihenmodell === 'bloecke';
+const einheitArt = kind => EINHEIT_ARTEN.find(x => x.kind === kind);
+const einheitPos = (kind, f = game.formationen[game.modus]) => f.pos.filter(p => V_POS.includes(p.id) === (kind === 'v')).map(p => p.id);
+function isEinheitKey(key) { return typeof key === 'string' && /^[VA][1-9]$/.test(key); }
+function einheitByKey(key, E = game.einheiten) {
+  if (!E || !isEinheitKey(key)) return null;
+  return (E[key[0] === 'V' ? 'v' : 'a'] || []).find(u => u.key === key) || null;
+}
+function einheitName(key) { const u = einheitByKey(key); return u && u.name ? `${key} ${u.name}` : key; }
+const newEinheit = (kind, i) => ({ key: einheitArt(kind).prefix + (i + 1), name: '', slots: einheitPos(kind).map(pos => ({ pos, id: null })) });
+const emptyEinheiten = () => ({ v: [newEinheit('v', 0), newEinheit('v', 1)], a: [newEinheit('a', 0), newEinheit('a', 1), newEinheit('a', 2)] });
+// Plätze der Einheiten an die Formation anpassen (Spieler bleiben per Position)
+function syncEinheiten(E) {
+  for (const { kind } of EINHEIT_ARTEN) for (const u of E[kind] || []) {
+    const old = u.slots || [];
+    u.slots = einheitPos(kind).map(pos => ({ pos, id: (old.find(s => s.pos === pos) || {}).id || null }));
+  }
+  return E;
+}
+// Einheiten zur Videozeit t: letzte Drittel-Besetzung mit Einheiten, sonst Setup
+function einheitenAt(t) {
+  const a = aufstellungEventAt(t);
+  return a && a.einheiten ? a.einheiten : game.einheiten || emptyEinheiten();
+}
+// Feldspieler einer Kombination { v, a } in der Reihenfolge der Formation
+function blockSpieler(E, einheiten) {
+  const all = [...((einheitByKey(einheiten.v, E) || {}).slots || []), ...((einheitByKey(einheiten.a, E) || {}).slots || [])];
+  return game.formationen[game.modus].pos.map(p => all.find(s => s.pos === p.id)).filter(s => s && s.id).map(s => ({ pos: s.pos, id: s.id }));
+}
+const blockText = e => `${einheitName(e.v)} + ${einheitName(e.a)}`;
+// Reihe beim Gegnerschuss: gespeichert beim Drücken von X; im Blockmodell die Einheit der jeweiligen Sicht zu dieser Zeit
+const oppReihe = ev => ev.reiheAufFeld === BLOCK_LINE ? lineAt(ev.time) : ev.reiheAufFeld;
+const einheitKeys = (kind, E = game.einheiten) => ((E || {})[kind] || []).map(u => u.key);
+
+// D1: Einheitentaste. Ein Druck wechselt nur diese Einheit; zwei Tasten ≤ KZ.BLOCK_WECHSEL_S auseinander = ein Wechsel.
+// Die andere Einheit: die auf dem Feld bzw. zuletzt eingesetzte (nach ÜZ/UZ, Drittelbeginn), sonst die erste.
+function actUnit(kind, idx, t) {
+  const E = einheitenAt(t), unit = (E[kind] || [])[idx], art = einheitArt(kind);
+  if (!unit) { notice(`Die Einheit ${art.prefix}${idx + 1} gibt es nicht (Setup: Blöcke).`, 'warn'); return; }
+  if (!unit.slots.some(s => s.id)) { notice(`${einheitName(unit.key)} ist ${aufstellungEventAt(t) ? 'in der Besetzung dieses Drittels' : 'im Setup'} nicht besetzt.`, 'warn'); return; }
+  const other = kind === 'v' ? 'a' : 'v';
+  let last = null, lastBlock = null;
+  for (const e of events) {
+    if (e.time > t) break;
+    if (e.typ !== 'wechsel') continue;
+    last = e;
+    if (e.reihe === BLOCK_LINE && e.einheiten) lastBlock = e;
+  }
+  bullyPick = null;
+  if (last && last === lastBlock && t - last.time <= KZ.BLOCK_WECHSEL_S && !(last.gewechselt || []).includes(kind)) {
+    const einheiten = { ...last.einheiten, [kind]: unit.key };
+    replaceEvent({ ...last, einheiten, gewechselt: [...(last.gewechselt || []), kind], spieler: blockSpieler(einheitenAt(last.time), einheiten) });
+    flash(blockText(einheiten));
+    return;
+  }
+  const otherKey = lastBlock ? lastBlock.einheiten[other] : (E[other][0] || {}).key;
+  const einheiten = kind === 'v' ? { v: unit.key, a: otherKey } : { v: otherKey, a: unit.key };
+  record({ typ: 'wechsel', time: t, reihe: BLOCK_LINE, spieler: blockSpieler(E, einheiten), ohneTorwart: false, einheiten, gewechselt: [kind] },
+    blockText(einheiten));
+  if (!lastBlock) notice(`${einheitArt(other).label}: noch keine Einheit auf dem Feld – ${einheitName(otherKey)} angenommen (sonst deren Taste drücken).`);
+}
+
+// D1-Taste → Aktion (Blockmodell: 1–3 = Angriff A1–A3, Q W E = Verteidigung V1–V3)
+function d1Action(key) {
+  if (blockModell()) {
+    for (const art of EINHEIT_ARTEN) {
+      const i = art.tasten.indexOf(key);
+      if (i >= 0) return t => actUnit(art.kind, i, t);
+    }
+  }
+  return D1_KEYS[key];
 }
 
 // ---------- 6er-Gruppen: Rotation 6 auf 5 (Erfassung = Standard) ----------
@@ -1636,8 +1759,9 @@ function maybeRotFix(id, t) {
   renderRotPanel();
 }
 
-// Anzeige der Reihe auf dem Feld, z. B. „Reihe 1 (ohne #10)“
-const lineText = lu => !lu.line ? 'keine Reihe' : lineLabel(lu.line) + (lu.draussen ? ` (ohne ${nr(lu.draussen)})` : '');
+// Anzeige der Reihe auf dem Feld, z. B. „Reihe 1 (ohne #10)“ oder im Blockmodell „V2 + A3“
+const lineText = lu => !lu.line ? 'keine Reihe' : lu.einheiten ? blockText(lu.einheiten)
+  : lineLabel(lu.line) + (lu.draussen ? ` (ohne ${nr(lu.draussen)})` : '');
 
 // Ein Wechsel übernimmt die Besetzung, die zur Videozeit gilt (auch nachträglich in früheren Dritteln).
 function actLine(key, t) {
@@ -1893,10 +2017,16 @@ function shotList() {
   for (const x of ownShots()) out.push({ x, team: 'ulm', time: x.time, ev: x.ev, erg: x.erg || 'unbekannt',
     ort: x.ev.ort || null, line: lineAt(x.time) || '_', schuetze: x.schuetze || null });
   for (const x of oppAttempts()) out.push({ x, team: 'gegner', time: x.time, ev: x.ev, erg: oppErg(x), ort: x.ev.ort || null,
-    line: x.ev.typ === 'gegnerschuss' ? (x.ev.reiheAufFeld || '_') : (lineAt(x.time) || '_') });
-  for (const s of out) s.geo = shotGeo(s.ort, s.time, s.team);
+    line: x.ev.typ === 'gegnerschuss' ? (oppReihe(x.ev) || '_') : (lineAt(x.time) || '_') });
+  for (const s of out) {
+    s.geo = shotGeo(s.ort, s.time, s.team);
+    // Blockmodell: beide Einheiten merken (Filter nach V- oder A-Einheit); außerhalb der Auswertung gilt die V-Einheit als Reihe
+    const e = blockModell() && lineupAt(s.time).einheiten;
+    if (e && (s.line === BLOCK_LINE || isEinheitKey(s.line))) { s.lineV = e.v; s.lineA = e.a; if (s.line === BLOCK_LINE) s.line = e.v; }
+  }
   return out.sort((a, b) => a.time - b.time);
 }
+const shotHasLine = (s, key) => s.line === key || (isEinheitKey(key) && (s.lineV === key || s.lineA === key));
 
 // ---------- Schussarten und Paradenarten (Schalter schussartAuto, paradenAuto) ----------
 // Nur aus vorhandenen Daten abgeleitet, keine neue Eingabe. Zeiten = Videozeit ohne O-Unterbrechungen.
@@ -2466,13 +2596,15 @@ async function actPeriod(t) {
   // Schussort (Experiment): Angriffsrichtung mit abfragen, Vorschlag = gewechselt gegenüber dem vorigen Drittel
   const rr = game.richtung || {};
   const rOpt = feat('schussort') ? { nummer, value: rr[richtungKey(nummer)] || gegenRichtung(rr[richtungKey(nummer - 1)]) } : null;
-  const res = await lineupDialog(`Besetzung für das ${periodLabel(nummer)} (Beginn bei ${fmtTime(t, true)})`, reihenAt(t), rOpt);
-  const reihen = rOpt ? res && res.reihen : res;
+  const res = await lineupDialog(`Besetzung für das ${periodLabel(nummer)} (Beginn bei ${fmtTime(t, true)})`, reihenAt(t), rOpt, einheitenAt(t));
+  const reihen = res && res.reihen;
   if (reihen && rOpt && res.richtung) setRichtung(nummer, res.richtung);
   if (reihen) {
+    const aufst = { typ: 'aufstellung', time: t, drittel: nummer, reihen };
+    if (res.einheiten) aufst.einheiten = res.einheiten; // Blockmodell
     const evs = [
       { typ: 'drittel', time: t, nummer, art: 'beginn' },
-      { typ: 'aufstellung', time: t, drittel: nummer, reihen },
+      aufst,
     ];
     addEvents(evs);
     flash(`Beginn ${periodLabel(nummer)}`);
@@ -2981,7 +3113,8 @@ function focusControlWindow() {
 // Liefert { key: { slots, bully, ohneTorwart } } oder null bei Abbruch. Das Setup bleibt unverändert.
 // richtungOpt (Schussort, Experiment): { nummer, value } – dann zusätzlich „Angriff VfB“ (← → wählt)
 // und das Ergebnis ist { reihen, richtung }.
-function lineupDialog(title, vorlage, richtungOpt) {
+// Ergebnis: { reihen, richtung, einheiten } (einheiten nur im Blockmodell) oder null bei Abbruch
+function lineupDialog(title, vorlage, richtungOpt, einheitenVorlage) {
   return new Promise(resolve => {
     const dlg = $('dlg');
     dlg.textContent = '';
@@ -3007,9 +3140,15 @@ function lineupDialog(title, vorlage, richtungOpt) {
     const renderRot = () => { rotWrap.textContent = ''; rotWrap.append(...GRUPPEN_LINES.map(k => rotationTable(k, data[k], renderRot)).filter(Boolean)); };
 
     const grid = h('div', { class: 'reihenGrid' });
+    const bloecke = blockModell();
+    const E = bloecke ? normEinheiten(clone(einheitenVorlage || game.einheiten), game.formationen[game.modus]) : null;
+    const unitWrap = h('div', { style: 'display:contents' });
+    const renderUnits = () => { unitWrap.textContent = ''; unitWrap.append(...einheitCards(E, s => { if (s) renderUnits(); })); };
+    if (bloecke) { grid.append(unitWrap); renderUnits(); }
     for (const l of LINES) {
       const def = data[l.key];
       if (l.optional && !lineInUse(l.key) && !def.slots.some(s => s.id)) continue;
+      if (bloecke && !l.special) continue;
       const f = formationFor(l.key);
       const card = h('div', { class: 'reiheCard' + (l.special ? ' special' : '') },
         h('h3', null, l.label, ' ', h('kbd', null, l.taste)));
@@ -3037,7 +3176,7 @@ function lineupDialog(title, vorlage, richtungOpt) {
       markDup();
     }
 
-    renderRot();
+    if (!bloecke) renderRot();
     const ok = h('button', { type: 'submit', class: 'primary' }, 'Übernehmen (Enter)');
     const form = h('form', { method: 'dialog' },
       h('h3', null, title),
@@ -3053,7 +3192,7 @@ function lineupDialog(title, vorlage, richtungOpt) {
         ok));
     form.addEventListener('submit', e => {
       e.preventDefault();
-      result = richtungOpt ? { reihen: data, richtung } : data;
+      result = { reihen: data, richtung: richtungOpt ? richtung : null, einheiten: E };
       dlg.close();
     });
     // Enter übernimmt auch, wenn gerade eine Auswahlliste den Fokus hat.
@@ -3086,13 +3225,16 @@ function aufstellungRange(a) {
 }
 
 async function editAufstellung(ev) {
-  const reihen = await lineupDialog(`Besetzung ${periodLabel(ev.drittel)} bearbeiten`, ev.reihen);
-  if (!reihen) return;
+  const res = await lineupDialog(`Besetzung ${periodLabel(ev.drittel)} bearbeiten`, ev.reihen, null, ev.einheiten);
+  if (!res) return;
+  const reihen = res.reihen;
   const upd = { ...ev, reihen };
+  if (res.einheiten) upd.einheiten = res.einheiten;
   const r = aufstellungRange(ev);
-  const affected = events.filter(w => w.typ === 'wechsel' && w.time >= r.t0 && w.time < r.t1 && reihen[w.reihe]);
+  const affected = events.filter(w => w.typ === 'wechsel' && w.time >= r.t0 && w.time < r.t1 && (reihen[w.reihe] || (w.einheiten && upd.einheiten)));
   // 6er-Gruppe: Wer draußen saß, bleibt; ist er kein Mitglied mehr, gilt der Vorschlag zu dieser Zeit
   const neu = w => {
+    if (w.einheiten) return { ...w, spieler: blockSpieler(upd.einheiten, w.einheiten) }; // Blockmodell
     const def = reihen[w.reihe], g = GRUPPEN_LINES.includes(w.reihe) && gruppeOf(def);
     const draussen = !g ? null : g.mitglieder.includes(w.draussen) ? w.draussen : draussenKandidaten(w.reihe, w.time, g, w.id)[0];
     const out = { ...w, spieler: g ? rotationFor(def, draussen) : slotsOf(def), ohneTorwart: !!def.ohneTorwart };
@@ -3119,6 +3261,17 @@ async function editEvent(id) {
 
   switch (ev.typ) {
     case 'wechsel':
+      if (ev.einheiten) {
+        // Blockmodell: Einheiten auf dem Feld; Spieler kommen aus der Besetzung zu dieser Zeit
+        const E = einheitenAt(ev.time);
+        fields.push(
+          { name: 'einheitV', label: 'Verteidigung', type: 'select', options: E.v.map(u => [u.key, einheitName(u.key)]), value: ev.einheiten.v },
+          { name: 'einheitA', label: 'Angriff', type: 'select', options: E.a.map(u => [u.key, einheitName(u.key)]), value: ev.einheiten.a },
+          { type: 'info', text: `Spieler: ${ev.spieler.map(s => `${posLabel(null, s.pos)} ${pl(s.id)}`).join(', ')}. ` +
+            `Gewechselt: ${(ev.gewechselt || []).map(k => einheitArt(k).label).join(' + ') || '–'}. ` +
+            'Einzelne Spieler über einen Einzelwechsel ändern.' });
+        break;
+      }
       fields.push(
         { name: 'reihe', label: 'Reihe', type: 'select', options: LINES.map(l => [l.key, l.label]), value: ev.reihe });
       {
@@ -3139,7 +3292,8 @@ async function editEvent(id) {
       break;
     case 'gegnerschuss':
       fields.push({ name: 'reiheAufFeld', label: 'Reihe auf dem Feld', type: 'select',
-        options: [['', '– keine –'], ...LINES.map(l => [l.key, l.label])], value: ev.reiheAufFeld || '' });
+        options: [['', '– keine –'], ...(ev.reiheAufFeld === BLOCK_LINE || blockModell() ? [[BLOCK_LINE, 'Blöcke (Einheiten zu dieser Zeit)']] : []),
+          ...LINES.map(l => [l.key, l.label])], value: ev.reiheAufFeld || '' });
       if (feat('gegnerschussErgebnis')) fields.push(
         { name: 'ergebnis', label: 'Ergebnis' + BETA, type: 'select', value: ev.ergebnis || '',
           options: [['', 'unbekannt'], ['gehalten', 'gehalten'], ['geblockt', 'geblockt'], ['vorbei', 'vorbei (inkl. Pfosten/Latte)'],
@@ -3235,6 +3389,16 @@ async function editEvent(id) {
   }
   switch (ev.typ) {
     case 'wechsel':
+      if (ev.einheiten) {
+        const einheiten = { v: v.einheitV, a: v.einheitA };
+        const gew = new Set(ev.gewechselt || []);
+        if (einheiten.v !== ev.einheiten.v) gew.add('v');
+        if (einheiten.a !== ev.einheiten.a) gew.add('a');
+        upd.einheiten = einheiten;
+        upd.gewechselt = EINHEIT_ARTEN.map(a => a.kind).filter(k => gew.has(k));
+        upd.spieler = blockSpieler(einheitenAt(upd.time), einheiten);
+        break;
+      }
       if (v.reihe !== ev.reihe || upd.time !== ev.time || (v.draussen && v.draussen !== ev.draussen)) {
         const def = lineDefAt(upd.time, v.reihe);
         const g = GRUPPEN_LINES.includes(v.reihe) && gruppeOf(def);
@@ -3940,7 +4104,7 @@ function handleKey(e) {
     const run = key === 'o' ? actPause // Unterbrechung: in beiden Durchgängen
       : mark ? mark
       : ortNext ? ortNext
-      : nachtrag || (session.durchgang === 2 ? d2Action(key) : D1_KEYS[key]);
+      : nachtrag || (session.durchgang === 2 ? d2Action(key) : d1Action(key));
     if (run) {
       e.preventDefault();
       if (!e.repeat) { closeBench(); capture(run); }
@@ -4106,6 +4270,7 @@ function setModus(m) {
     if (l.special) def.formation = clone(game.formationen[m]);
     syncSlots(def, formationFor(l.key));
   }
+  if (game.einheiten) game.einheiten = normEinheiten(game.einheiten, game.formationen[m]);
   persist();
   renderSetup();
   refreshLive(true);
@@ -4148,6 +4313,7 @@ function setFormation(m, id) {
   }
   game.formationen[m] = f;
   if (m === game.modus) for (const l of LINES) if (!l.special) syncSlots(game.reihen[l.key], f);
+  if (m === game.modus && game.einheiten) game.einheiten = normEinheiten(game.einheiten, f);
   persist();
   renderSetup();
   refreshLive(true);
@@ -4277,13 +4443,71 @@ function rotationTable(key, def, onChange) {
       'Beim Wechsel schlägt das Tool vor, wer draußen sitzt: wer am längsten nicht mehr draußen saß.'));
 }
 
+// Blockmodell: Karten der Einheiten (Setup und Drittel-Besetzung). onChange(structural) – true = neu aufbauen
+function einheitCards(E, onChange) {
+  const f = game.formationen[game.modus], cards = [];
+  for (const art of EINHEIT_ARTEN) { // erst Verteidigung, dann Angriff
+    const list = E[art.kind];
+    list.forEach((u, i) => {
+      const card = h('div', { class: 'reiheCard einheit ' + art.kind },
+        h('h3', null, u.key, ' ', h('kbd', null, art.tasten[i].toUpperCase()), ' ',
+          h('input', { class: 'uName', placeholder: art.label, value: u.name || '', title: 'Name der Einheit (optional), z. B. „V-Paar Müller“',
+            oninput: e => { u.name = e.target.value.trim(); onChange(false); } })));
+      const markDup = () => {
+        const ids = [...E.v, ...E.a].flatMap(x => x.slots.map(s => s.id)).filter(Boolean);
+        card.querySelectorAll('.slot[data-i]').forEach(row => {
+          const id = u.slots[+row.dataset.i].id;
+          row.classList.toggle('dup', !!id && ids.filter(x => x === id).length > 1);
+        });
+      };
+      u.slots.forEach((s, j) => {
+        const p = f.pos.find(p => p.id === s.pos) || { label: s.pos };
+        card.append(h('div', { class: 'slot', 'data-i': j, title: 'Ein Spieler kann in mehreren Einheiten stehen (rot = doppelt, nur Hinweis)' },
+          h('span', { class: 'pos' }, p.label), playerSelect(s.id, v => { s.id = v || null; markDup(); onChange(false); })));
+      });
+      setTimeout(markDup);
+      if (i === list.length - 1) {
+        card.append(h('div', { class: 'slotBtns' },
+          h('button', { type: 'button', disabled: list.length >= MAX_EINHEITEN, onclick: () => { list.push(newEinheit(art.kind, list.length)); onChange(true); } }, '+ Einheit'),
+          h('button', { type: 'button', disabled: list.length <= 1, onclick: () => { list.pop(); onChange(true); } }, '− Einheit')));
+      }
+      cards.push(card);
+    });
+  }
+  return cards;
+}
+
+// Reihenmodell wählen: nur solange es keine Wechsel gibt
+function reihenmodellSeg() {
+  const locked = events.some(e => e.typ === 'wechsel');
+  const set = m => {
+    if (locked || m === (game.reihenmodell || 'reihen')) return;
+    if (m === 'bloecke') { game.reihenmodell = 'bloecke'; game.einheiten = normEinheiten(game.einheiten, game.formationen[game.modus]); }
+    else delete game.reihenmodell; // Einheiten bleiben gespeichert (falls man zurückwechselt)
+    persist(); renderReihen(); refreshLive(true);
+  };
+  const cur = game.reihenmodell || 'reihen';
+  return h('div', { class: 'row', style: 'margin-bottom:10px;gap:10px;align-items:center' },
+    h('strong', null, 'Reihenmodell'),
+    h('div', { class: 'seg', title: locked ? 'Nur änderbar, solange noch keine Wechsel erfasst sind.' : '' },
+      ...[['reihen', 'Reihen'], ['bloecke', 'Blöcke (V/A getrennt)']].map(([m, label]) =>
+        h('button', { type: 'button', class: cur === m ? 'active' : '', disabled: locked && cur !== m, onclick: () => set(m) }, label))),
+    h('span', { class: 'hint' }, cur === 'bloecke'
+      ? 'Verteidigung (V) und Angriff (A) wechseln getrennt: Tasten 1–3 = A1–A3, Q W E = V1–V3. ÜZ, UZ und Spezial bleiben komplette Reihen.'
+      : 'Reihe 1–3 wechseln komplett (Tasten 1–3), wahlweise als 6er-Gruppe.'),
+    locked ? h('span', { class: 'hint' }, ' (gesperrt: es gibt schon Wechsel)') : null);
+}
+
 function renderReihen() {
   const box = $('reihenBox');
   if (!box) return;
   box.textContent = '';
   const grid = h('div', { class: 'reihenGrid' });
+  const bloecke = blockModell();
+  if (bloecke) grid.append(...einheitCards(game.einheiten, structural => { persist(); if (structural) renderReihen(); }));
   for (const l of LINES) {
     if (l.optional && !showOptionalLines && !lineInUse(l.key)) continue;
+    if (bloecke && !l.special) continue;
     const def = game.reihen[l.key];
     const f = formationFor(l.key);
     const ids = def.slots.map(s => s.id).filter(Boolean);
@@ -4322,8 +4546,8 @@ function renderReihen() {
     }
     grid.append(card);
   }
-  box.append(grid,
-    ...GRUPPEN_LINES.map(k => rotationTable(k, game.reihen[k], () => { persist(); renderReihen(); })).filter(Boolean),
+  box.append(reihenmodellSeg(), grid,
+    ...(bloecke ? [] : GRUPPEN_LINES.map(k => rotationTable(k, game.reihen[k], () => { persist(); renderReihen(); })).filter(Boolean)),
     h('p', { class: 'hint' }, 'Die Kaderposition (V/F/C/S) dient nur der Sortierung der Auswahllisten. ' +
       '„6.“ = sechstes Mitglied (Springer) für eine 6er-Gruppe in Reihe 1–3. ' +
       '„Bully“ = Standard-Bullyposition der Reihe: Wer dort steht, nimmt das Bully (auch nach einem Einzelwechsel). ' +
@@ -4377,7 +4601,8 @@ function saveTemplate() {
   const tpls = loadTemplates();
   if (tpls[name] && !confirm(`Vorlage „${name}“ überschreiben?`)) return;
   tpls[name] = clone({ modus: game.modus, kader: game.kader, reihen: game.reihen, torwartStart: game.torwartStart,
-    formationen: game.formationen, schussortAbfrage: game.schussortAbfrage, feld: game.feld });
+    formationen: game.formationen, schussortAbfrage: game.schussortAbfrage, feld: game.feld,
+    reihenmodell: game.reihenmodell, einheiten: game.einheiten });
   storeTemplates(tpls);
   notice(`Vorlage „${name}“ gespeichert.`);
   renderSetup();
@@ -4392,11 +4617,16 @@ function loadTemplate(name) {
   const data = clone(t);
   // normalizeGame ergänzt fehlende Teile und übernimmt Vorlagen aus der Zeit vor den Formationen
   const n = normalizeGame({ modus: data.modus, kader: data.kader, reihen: data.reihen,
-    torwartStart: data.torwartStart, formationen: data.formationen });
+    torwartStart: data.torwartStart, formationen: data.formationen, reihenmodell: data.reihenmodell, einheiten: data.einheiten });
   game.modus = n.modus;
   game.kader = n.kader;
   game.formationen = n.formationen;
   game.reihen = n.reihen;
+  // Reihenmodell aus der Vorlage (nur solange noch keine Wechsel erfasst sind)
+  if (!events.some(e => e.typ === 'wechsel')) {
+    if (n.reihenmodell) game.reihenmodell = n.reihenmodell; else delete game.reihenmodell;
+  }
+  if (n.einheiten) game.einheiten = n.einheiten; else if (!game.reihenmodell) delete game.einheiten;
   game.torwartStart = n.torwartStart || null;
   // Schussort-Abfrage und Feldmaße kommen aus der Vorlage (fehlen sie dort: aus bzw. Vorgabe)
   if (data.schussortAbfrage && data.schussortAbfrage !== 'aus') game.schussortAbfrage = data.schussortAbfrage; else delete game.schussortAbfrage;
@@ -4689,7 +4919,9 @@ function newGameAction() {
     `Die ${events.length} Ereignisse des aktuellen Spiels werden aus dem Browser gelöscht ` +
     '(vorher „Sicherung exportieren“!). Kader und Reihen bleiben erhalten.')) return;
   const keep = clone({ modus: game.modus, kader: game.kader, reihen: game.reihen, torwartStart: game.torwartStart,
-    formationen: game.formationen, schussortAbfrage: game.schussortAbfrage, feld: game.feld }); // wie die Vorlage: ohne Spielrichtung
+    formationen: game.formationen, schussortAbfrage: game.schussortAbfrage, feld: game.feld,
+    reihenmodell: game.reihenmodell, einheiten: game.einheiten }); // wie die Vorlage: ohne Spielrichtung
+  for (const k of ['reihenmodell', 'einheiten']) if (keep[k] === undefined) delete keep[k];
   game = Object.assign(newGame(), keep);
   events = [];
   chain = emptyChain();
@@ -4800,7 +5032,7 @@ function renderField(lu, bully) {
   const box = $('field');
   box.textContent = '';
   const pitch = h('div', { class: 'pitch' }, h('span', { class: 'pitchDir' }, 'Angriff ↑'));
-  if (!lu.line) pitch.append(h('p', { class: 'placeholder pitchHint' }, 'Keine Reihe auf dem Feld – Taste 1–6.'));
+  if (!lu.line) pitch.append(h('p', { class: 'placeholder pitchHint' }, blockModell() ? 'Keine Einheit auf dem Feld – Q W E = Verteidigung, 1–3 = Angriff, 4–6 = ÜZ / UZ / Spezial.' : 'Keine Reihe auf dem Feld – Taste 1–6.'));
   const f = formationFor(lu.line);
   let extra = 0;
   for (const s of lu.slots) {
@@ -4971,16 +5203,29 @@ function computeSegments() {
     if (running && t > prev) {
       const ids = onFieldIds(s);
       for (const id of ids) if (!stint[id]) newStint(id);
-      segs.push({ t0: prev, t1: t, line: s.line, ids, periode, stints: Object.fromEntries(ids.map(id => [id, stint[id]])), draussen: s.draussen });
+      segs.push({ t0: prev, t1: t, line: s.line, ids, periode, stints: Object.fromEntries(ids.map(id => [id, stint[id]])), draussen: s.draussen,
+        // Blockmodell: Kombination und Einheit je Spieler (für Kombinationsmatrix und Reihe des Spielers)
+        einheiten: s.einheiten, unitOf: s.einheiten ? Object.fromEntries(s.slots.filter(x => x.id).map(x => [x.id, s.einheiten[V_POS.includes(x.pos) ? 'v' : 'a']])) : null });
     }
     prev = Math.max(prev, t);
   };
   const fieldIds = () => new Set(s.slots.map(x => x.id).filter(Boolean));
   for (const ev of events) {
     close(ev.time);
-    const beforeLine = s.line, beforeField = fieldIds();
+    const beforeLine = s.line, beforeField = fieldIds(), beforeE = s.einheiten;
     applyLineupEvent(s, ev);
-    if (ev.typ === 'wechsel') {
+    if (ev.typ === 'wechsel' && ev.einheiten && Array.isArray(ev.gewechselt)) {
+      // Blockmodell: Einsatz pro Einheit – neuen Einsatz bekommen nur die Spieler der gewechselten Einheit(en)
+      // (gleiche Einheit nochmal = Doppeldruck: nur wer neu ist) und wer neu aufs Feld kommt.
+      // Wer in der anderen Einheit auf dem Feld bleibt, behält seinen Einsatz.
+      for (const x of s.slots) {
+        if (!x.id) continue;
+        const kind = V_POS.includes(x.pos) ? 'v' : 'a';
+        const gewechselt = ev.gewechselt.includes(kind) && !(beforeE && beforeE[kind] === ev.einheiten[kind]);
+        if (gewechselt || !beforeField.has(x.id)) newStint(x.id);
+      }
+      if (!hasDrittel) running = true;
+    } else if (ev.typ === 'wechsel') {
       const doppeldruck = beforeLine === ev.reihe;
       for (const id of fieldIds()) if (!doppeldruck || !beforeField.has(id)) newStint(id);
       if (!hasDrittel) running = true;
@@ -5060,10 +5305,35 @@ const emptyPlayerStats = id => ({
   proEinsatz: null, bullyQ: null, passQ: null, pausen: 0,
 });
 
+// Blockmodell: Alle Auswertungen „je Reihe“ laufen zweimal – aus Sicht der Verteidigung (die V-Einheit gilt als
+// Reihe auf dem Feld) und des Angriffs. Spielerwerte hängen davon nicht ab. Ergebnis = V-Lauf, ergänzt um die
+// Einträge der A-Einheiten aus dem A-Lauf (rekursiv in allen Objekten, die nach Reihe geschlüsselt sind).
+function computeStats(range = null) {
+  if (!blockModell() || einheitSicht) return computeStatsLauf(range);
+  const mit = (sicht, f) => { einheitSicht = sicht; try { return f(); } finally { einheitSicht = null; } };
+  const stV = mit('v', () => computeStatsLauf(range));
+  const stA = mit('a', () => computeStatsLauf(range));
+  const isA = k => /^A[1-9]$/.test(k);
+  const seen = new Set();
+  const merge = (ov, oa, depth) => {
+    if (depth > 6 || !ov || !oa || typeof ov !== 'object' || typeof oa !== 'object' || Array.isArray(ov) || seen.has(ov)) return;
+    if (Object.getPrototypeOf(ov) !== Object.prototype) return;
+    seen.add(ov);
+    for (const k of Object.keys(oa)) {
+      if (isA(k)) ov[k] = oa[k];
+      else if (k in ov && k !== 'players' && k !== 'P' && k !== 'segs') merge(ov[k], oa[k], depth + 1);
+    }
+  };
+  merge(stV, stA, 0);
+  stV.segsA = stA.segs; // Segmente aus Sicht des Angriffs (Szenen der A-Zeilen)
+  stV.passesA = stA.passes; stV.contactsA = stA.contacts; // Passmatrix/-netzwerk für A-Einheiten
+  return stV;
+}
+
 // range: { t0, t1 } = nur dieser Zeitbereich (ein Drittel), null = ganzes Spiel.
 // Eiszeit wird an den Bereichsgrenzen abgeschnitten; Ereignisse zählen nach ihrer Zeit,
 // eine Kette nach ihrem Beginn.
-function computeStats(range = null) {
+function computeStatsLauf(range = null) {
   const inRange = t => !range || (t >= range.t0 && t <= range.t1);
   let segs = computeSegments();
   if (range) {
@@ -5119,7 +5389,7 @@ function computeStats(range = null) {
         }
         break;
       case 'gegnerschuss':
-        getL(ev.reiheAufFeld || '_').gegnerschuesse++;
+        getL(oppReihe(ev) || '_').gegnerschuesse++;
         break;
       case 'ballbesitz': {
         const k = ev.kette;
@@ -5187,14 +5457,26 @@ function computeStats(range = null) {
       if (sp) addAssign(sp, l.key);
     }
   }
+  // Blockmodell: Einheiten laut Setup bzw. Drittel-Besetzungen (statt Reihe 1–3)
+  if (blockModell()) {
+    const quellen = [game.einheiten, ...events.filter(e => e.typ === 'aufstellung' && e.einheiten && (!range || (e.time >= range.t0 && e.time <= range.t1))).map(e => e.einheiten)];
+    for (const E of quellen.filter(Boolean)) for (const { kind } of EINHEIT_ARTEN) for (const u of E[kind] || []) for (const s of u.slots) {
+      if (!s.id) continue;
+      addAssign(s.id, u.key);
+      const list = lineMembers[u.key] = lineMembers[u.key] || [];
+      if (!list.some(m => m.id === s.id)) list.push({ id: s.id, pos: s.pos });
+    }
+    for (const id of Object.keys(assign)) for (const k of GRUPPEN_LINES) if (!segs.some(s => s.line === k)) assign[id].delete(k);
+  }
   const played = {};       // id -> Set(lineKey): tatsächlich gespielt (Eiszeit in dieser Reihe)
   for (const s of segs) {
     if (!s.line) continue;
     for (const id of s.ids) {
       const p = findPlayer(id);
       if (p && p.position === 'TW') continue;
-      addAssign(id, s.line);
-      (played[id] = played[id] || new Set()).add(s.line);
+      const key = s.unitOf ? s.unitOf[id] || s.line : s.line; // Blockmodell: Einheit des Spielers
+      addAssign(id, key);
+      (played[id] = played[id] || new Set()).add(key);
     }
   }
   for (const p of Object.values(P)) p.reihe = reiheText(assign[p.id]);
@@ -5472,7 +5754,7 @@ function computeGegnerschuesse(range, shotsF, shotsA) {
   for (const x of shotsA) {
     if (!inRange(x.time)) continue;
     const erg = oppErg(x);
-    const key = x.ev.typ === 'gegnerschuss' ? (x.ev.reiheAufFeld || '_') : (lineAt(x.time) || '_');
+    const key = x.ev.typ === 'gegnerschuss' ? (oppReihe(x.ev) || '_') : (lineAt(x.time) || '_');
     const item = { x, erg };
     for (const o of [team, gl(key)]) { o[erg]++; if (erg !== 'geblockt') o.fa++; o.ereignisse.push(item); }
     if (erg === 'geblockt' && x.ev.blocker) { const b = gp(x.ev.blocker); b.blocks++; b.ereignisse.push({ ...item, block: true }); }
@@ -5774,9 +6056,11 @@ function computeBullyWert(range, oiv, shotsF, shotsA) {
 // „R2 / R3“ aus den Reihen 1–3; nur Sonderreihen -> deren Kürzel
 function reiheText(set) {
   if (!set) return '';
-  const keys = LINES.filter(l => set.has(l.key));
-  const normal = keys.filter(l => !l.special);
-  return (normal.length ? normal : keys).map(l => lineShort(l.key)).join(' / ');
+  const keys = LINES.filter(l => set.has(l.key)).map(l => l.key);
+  // Blockmodell: Einheiten (V vor A) zählen wie normale Reihen
+  const units = [...set].filter(isEinheitKey).sort((a, b) => b[0].localeCompare(a[0]) || a.localeCompare(b));
+  const normal = [...units, ...keys.filter(k => !lineDef(k).special)];
+  return (normal.length ? normal : keys).map(k => lineShort(k)).join(' / ');
 }
 
 const PLAYER_COLS = [
@@ -5850,7 +6134,11 @@ function playerRows(st, extraIds) {
 
 const per10 = (n, sec) => sec > 0 ? n / (sec / 600) : null;
 
-const LINE_KEYS_ALL = [...LINES.map(l => l.key), '_'];
+// Einheiten des Blockmodells zuerst (gibt es nur dort Werte), dann die Reihen
+const UNIT_KEYS = EINHEIT_ARTEN.flatMap(a => Array.from({ length: MAX_EINHEITEN }, (_, i) => a.prefix + (i + 1)));
+const LINE_KEYS_ALL = [...UNIT_KEYS, ...LINES.map(l => l.key), '_'];
+// Blockmodell: Angriffs-Einheiten sind eine zweite Sicht auf dieselbe Zeit – nicht in Summen über Reihen
+const zweitSicht = key => /^A[1-9]$/.test(key);
 const lineRowLabel = key => key === '_' ? 'ohne Reihe' : lineLabel(key);
 
 // keys: feste Zeilen (Excel: dieselben auf allen Blättern), sonst nur Reihen mit Daten
@@ -5862,7 +6150,7 @@ function lineRows(st, keys) {
     rows.push({ label: lineRowLabel(key), ...(x || emptyLineStats(key)) });
   }
   const total = { ...emptyLineStats('gesamt'), label: 'Gesamt' };
-  for (const r of rows) for (const k of ['eiszeit', 'spielzeit', 'schuesse', 'gegnerschuesse', 'tore', 'gegentore', 'cf', 'ca', 'bbZeit', 'bbGesch',
+  for (const r of rows.filter(r => !zweitSicht(r.key))) for (const k of ['eiszeit', 'spielzeit', 'schuesse', 'gegnerschuesse', 'tore', 'gegentore', 'cf', 'ca', 'bbZeit', 'bbGesch',
     'konter', 'pressN', 'pressOk', 'ballgewinne', 'loseBaelle', 'gsTor', 'gsGehalten', 'gsGeblockt', 'gsVorbei', 'gsUnbekannt', 'ff', 'fa',
     'ortNF', 'ortSlotF', 'ortDistSumF', 'ortNA', 'ortSlotA', 'ortDistSumA']) total[k] = (total[k] || 0) + (r[k] || 0);
   total.laengstePhase = Math.max(0, ...rows.map(r => r.laengstePhase || 0));
@@ -5943,8 +6231,17 @@ function fmtCell(c, v) {
 
 
 // fixedOrder: feste Spalten/Zeilen (Excel: dieselben auf allen Blättern)
+// Passnetzwerk: Reihen bzw. im Blockmodell die Einheiten (plus Sonderreihen)
+function netLineOptions(st) {
+  const opts = blockModell()
+    ? [...UNIT_KEYS.filter(k => st.lines[k]).map(k => [k, lineLabel(k)]), ...LINES.filter(l => l.special).map(l => [l.key, l.label])]
+    : LINES.map(l => [l.key, l.label]);
+  if (!opts.some(([k]) => k === statsUI.netLine) && opts.length) statsUI.netLine = opts[0][0];
+  return opts;
+}
+
 function matrixData(st, lineFilter, fixedOrder) {
-  const passes = st.passes.filter(p => lineFilter === 'alle' || p.line === lineFilter);
+  const passes = (zweitSicht(lineFilter) && st.passesA ? st.passesA : st.passes).filter(p => lineFilter === 'alle' || p.line === lineFilter);
   const used = new Set(passes.flatMap(p => [p.from, p.to]));
   let order = fixedOrder;
   if (!order) {
@@ -6102,7 +6399,7 @@ function renderStats() {
   const range = statsUI.period === 'gesamt' ? null : periodRange(statsUI.period);
   const st = computeStats(range);
   const all = range ? computeStats(null) : st; // Plausibilität immer fürs ganze Spiel
-  const usedLines = LINES.filter(l => st.lines[l.key]);
+  const usedLines = [...UNIT_KEYS.filter(k => st.lines[k]).map(k => ({ key: k, label: lineLabel(k) })), ...LINES.filter(l => st.lines[l.key])];
   const pLabel2 = range ? periodLabel(statsUI.period) : 'Gesamt';
 
   const periodSeg = h('div', { class: 'seg' },
@@ -6167,6 +6464,8 @@ function renderStats() {
     panel('Plausibilitätschecks (ganzes Spiel)', renderChecks(plausibility(all))),
     panel(`Spieler – ${pLabel2}`, h('div', { class: 'tableWrap' }, renderPlayerTable(st))),
     panel(`Reihenvergleich – ${pLabel2}`, h('div', { class: 'tableWrap' }, renderLineTable(st))),
+    ...(feat('reihenmodelle') && blockModell()
+      ? [panel(`Kombinationsmatrix Verteidigung × Angriff${expMark('reihenmodelle')} – ${pLabel2}`, renderKombimatrix(st))] : []),
     ...(feat('reihenmodelle') && hatGruppen() && computeBesetzungen(st).length
       ? [panel(`6er-Gruppen: Besetzungen${expMark('reihenmodelle')} – ${pLabel2}`, renderBesetzungen(st))] : []),
     ...(penaltiesIn(range).length ? [panel(`Penaltys – ${pLabel2}`, renderPenaltyTable(range))] : []),
@@ -6191,7 +6490,7 @@ function renderStats() {
     panel(`Passnetzwerk pro Reihe – ${pLabel2}`,
       h('div', null,
         h('div', { class: 'statsBar', style: 'margin-bottom:8px' },
-          selectEl(LINES.map(l => [l.key, l.label]), statsUI.netLine, v => { statsUI.netLine = v; renderStats(); }),
+          selectEl(netLineOptions(st), statsUI.netLine, v => { statsUI.netLine = v; renderStats(); }),
           selectEl([['getrennt', 'Richtungen getrennt'], ['zusammen', 'Richtungen zusammengefasst']], statsUI.netMode,
             v => { statsUI.netMode = v; renderStats(); }),
           feat('erweiterteKennzahlen') ? selectEl([['kontakte', 'Punktgröße: Ballkontakte'],
@@ -6381,9 +6680,16 @@ const lastOf = c => c.kette[c.kette.length - 1].spieler;
 const chainsWhere = (range, pred) => chainsSorted().filter(c => inR(range, c.tStart) && pred(c));
 
 // Zeiträume aus Abschnitten (zusammenhängende Abschnitte verbinden)
+// Blockmodell: Szenen einer Einheiten-Zeile in deren Sicht suchen (lineAt liefert dann die Einheit)
+function mitEinheitSicht(key, f) {
+  if (!isEinheitKey(key) || einheitSicht) return f();
+  einheitSicht = key[0] === 'V' ? 'v' : 'a';
+  try { return f(); } finally { einheitSicht = null; }
+}
+
 function segSpans(st, pred, label) {
   const out = [];
-  for (const s of st.segs.filter(pred)) {
+  for (const s of (einheitSicht === 'a' && st.segsA ? st.segsA : st.segs).filter(pred)) {
     const last = out[out.length - 1];
     if (last && s.t0 - last.span[1] < 1) last.span[1] = s.t1; else out.push({ span: [s.t0, s.t1], label });
   }
@@ -6457,7 +6763,7 @@ function lineEvidence(st, key, col) {
     case 'schuesse':
       return chainsWhere(r, c => c.ende === 'schuss' && isKey(lineAt(c.tEnde))).map(chain => ({ chain, mode: 'schuss' }));
     case 'gegnerschuesse':
-      return oppAttempts().filter(a => inR(r, a.time) && isKey(a.ev.typ === 'gegnerschuss' ? a.ev.reiheAufFeld : lineAt(a.time))).map(x => ({ x }));
+      return oppAttempts().filter(a => inR(r, a.time) && isKey(a.ev.typ === 'gegnerschuss' ? oppReihe(a.ev) : lineAt(a.time))).map(x => ({ x }));
     case 'tore': case 'gegentore':
       return goalsWhere(r, e => !e.penalty && e.typ === (col === 'tore' ? 'tor' : 'gegentor') && isKey(lineAt(e.time)));
     case 'cfPct':
@@ -6483,7 +6789,7 @@ function lineEvidence(st, key, col) {
         .map(s => ({ span: [s.start, s.ende], label: `Schicht ${lineLabel(s.key)} (${fmtTime(s.dauer)})` }));
     case 'ortSlotQF': case 'ortSlotQA': case 'ortDistF': case 'ortDistA': {
       const team = col.endsWith('F') ? 'ulm' : 'gegner';
-      return (st.ort || []).filter(s => s.team === team && isKey(s.line) && (!col.startsWith('ortSlot') || s.geo.zone === 'slot')).map(s => ({ x: s.x }));
+      return (st.ort || []).filter(s => s.team === team && (key == null || shotHasLine(s, key)) && (!col.startsWith('ortSlot') || s.geo.zone === 'slot')).map(s => ({ x: s.x }));
     }
   }
   return [];
@@ -6917,7 +7223,7 @@ function renderKzBallbesitz(st, out) {
   const row = (k, zeit) => ({ _k: k, bbZeit: k.bbZeit, anteil: zeit ? k.bbGesch / zeit : null, bbN: k.bbN || 0, ...phaseStats(k.phasen) });
   const lines = LINE_KEYS_ALL.filter(k => kz.L[k] && (kz.L[k].bbZeit || kz.L[k].phasen.length))
     .map(k => ({ key: k, label: lineRowLabel(k), ...row(kz.L[k], (st.lines[k] || {}).spielzeit) }));
-  const teamZeit = Object.values(st.lines).reduce((s, l) => s + (l.spielzeit || 0), 0);
+  const teamZeit = Object.entries(st.lines).filter(([k]) => !zweitSicht(k)).reduce((s, [, l]) => s + (l.spielzeit || 0), 0);
   const total = { label: 'Team', ...row(kz.team, teamZeit) };
   const players = [...fieldPlayers(), ...goalies()].filter(p => kz.P[p.id] && (st.players[p.id] || {}).spielzeit > 0)
     .map(p => ({ id: p.id, nummer: p.nummer, name: p.name, group: p.position === 'TW' ? 'TW' : 'F', ...row(kz.P[p.id], st.players[p.id].spielzeit) }));
@@ -6960,7 +7266,7 @@ function statsTable(cols, rows, { total, group, clip } = {}) {
     return h('td', {
       class: (c.text ? 'l' : '') + (v === 0 ? ' zero' : '') + (klick ? ' clk' : '') + (n != null && n < KZ.MIN_N ? ' kleinN' : ''),
       title: klick ? 'Klick: Szenen abspielen' : n != null && n < KZ.MIN_N ? `kleine Stichprobe (n < ${KZ.MIN_N})` : null,
-      onclick: klick ? () => openPlaylist(`${rowTitle(r)} – ${colHead(c).replace(BETA, '')}`, clip(r, c)) : null,
+      onclick: klick ? () => openPlaylist(`${rowTitle(r)} – ${colHead(c).replace(BETA, '')}`, mitEinheitSicht(r.key, () => clip(r, c))) : null,
     }, fmtCell(c, v), n != null ? h('span', { class: 'nval' }, `n=${n}`) : null);
   }));
   const body = [];
@@ -7066,10 +7372,69 @@ function renderBesetzungen(st) {
     h('div', { class: 'tableWrap' }, statsTable(BESETZUNG_COLS, rows, { clip })));
 }
 
+// ---------- Blockmodell: Kombinationsmatrix V × A (Experiment, Schalter reihenmodelle) ----------
+// Zeit aus den Segmenten (Videozeit ohne Stillstände), Schüsse (Corsi) und Tore zur Kombination zu ihrer Zeit.
+function computeKombis(st) {
+  const K = {};
+  const get = (v, a) => K[v + '|' + a] || (K[v + '|' + a] = { v, a, zeit: 0, cf: 0, ca: 0, tore: 0, gegentore: 0, spans: [], ev: { cf: [], ca: [], tore: [] } });
+  for (const s of st.segs) {
+    if (!s.einheiten) continue;
+    const o = get(s.einheiten.v, s.einheiten.a);
+    o.zeit += s.t1 - s.t0;
+    const last = o.spans[o.spans.length - 1];
+    if (last && s.t0 - last[1] < 1) last[1] = s.t1; else o.spans.push([s.t0, s.t1]);
+  }
+  const at = t => { const e = lineupAt(t).einheiten; return e ? get(e.v, e.a) : null; };
+  for (const x of ownShots()) if (inR(st.range, x.time)) { const o = at(x.time); if (o) { o.cf++; o.ev.cf.push({ x }); } }
+  for (const x of oppAttempts()) if (inR(st.range, x.time)) { const o = at(x.time); if (o) { o.ca++; o.ev.ca.push({ x }); } }
+  for (const ev of events) {
+    if ((ev.typ !== 'tor' && ev.typ !== 'gegentor') || ev.penalty || !inR(st.range, ev.time)) continue;
+    const o = at(ev.time);
+    if (o) { o[ev.typ === 'tor' ? 'tore' : 'gegentore']++; o.ev.tore.push({ ev }); }
+  }
+  return K;
+}
+
+function renderKombimatrix(st) {
+  const K = computeKombis(st), list = Object.values(K);
+  if (!list.length) return h('p', { class: 'placeholder' }, 'Noch keine Wechsel im Blockmodell.');
+  const vs = UNIT_KEYS.filter(k => k[0] === 'V' && list.some(o => o.v === k));
+  const as = UNIT_KEYS.filter(k => k[0] === 'A' && list.some(o => o.a === k));
+  const klick = feat('playlist');
+  const link = (text, title, items, tip) => klick && items.length
+    ? h('a', { class: 'clk', title: tip || 'Klick: Szenen abspielen', onclick: () => openPlaylist(title, items) }, text) : h('span', null, text);
+  const sum = os => os.reduce((s, o) => ({ zeit: s.zeit + o.zeit, cf: s.cf + o.cf, ca: s.ca + o.ca, tore: s.tore + o.tore, gegentore: s.gegentore + o.gegentore }),
+    { zeit: 0, cf: 0, ca: 0, tore: 0, gegentore: 0 });
+  const pm = o => o.tore - o.gegentore;
+  const cell = (o, title) => {
+    if (!o || !o.zeit) return h('td', { class: 'zero' }, '–');
+    const cf = pctOf(o.cf, o.ca), n = o.cf + o.ca;
+    return h('td', { class: 'kombi' + (n && n < KZ.MIN_N ? ' kleinN' : '') },
+      h('div', null, o.spans ? link(fmtTime(o.zeit), `${title} – Zeit`, o.spans.map(sp => ({ span: sp, label: title }))) : fmtTime(o.zeit)),
+      h('div', { class: 'hint' }, 'CF ', o.ev ? link(cf == null ? '–' : Math.round(cf * 100) + ' %', `${title} – Schüsse`, [...o.ev.cf, ...o.ev.ca],
+        `${o.cf} : ${o.ca} Schüsse (Corsi) – Klick: Szenen`) : (cf == null ? '–' : Math.round(cf * 100) + ' %'), ` (${o.cf}:${o.ca})`),
+      h('div', null, o.ev ? link(`${o.tore}:${o.gegentore}`, `${title} – Tore/Gegentore`, o.ev.tore) : `${o.tore}:${o.gegentore}`,
+        ' ', h('span', { class: pm(o) > 0 ? 'pos' : pm(o) < 0 ? 'neg' : 'hint' }, `(${pm(o) > 0 ? '+' : pm(o) < 0 ? '−' : '±'}${Math.abs(pm(o))})`)));
+  };
+  const head = h('tr', null, h('th', null, 'V \\ A'), ...as.map(a => h('th', null, lineLabel(a))), h('th', null, 'Summe'));
+  const rows = vs.map(v => h('tr', null, h('th', { class: 'l' }, lineLabel(v)),
+    ...as.map(a => cell(K[v + '|' + a], `${lineLabel(v)} + ${lineLabel(a)}`)),
+    cell(sum(list.filter(o => o.v === v)), lineLabel(v))));
+  const foot = h('tr', { class: 'total' }, h('th', { class: 'l' }, 'Summe'),
+    ...as.map(a => cell(sum(list.filter(o => o.a === a)), lineLabel(a))), cell(sum(list), 'gesamt'));
+  return h('div', null,
+    h('p', { class: 'hint', style: 'margin:0 0 6px' }, 'Zeit = Videozeit ohne Stillstände, in der genau diese Verteidigung und dieser Angriff zusammen auf dem Feld standen ' +
+      '(nur gleiche Stärke; ÜZ/UZ/Spezial zählen nicht). CF % = eigene Schüsse ÷ alle Schüsse (Corsi). Tore:Gegentore ohne Penaltys, (±) = Plus/Minus.'),
+    h('div', { class: 'tableWrap' }, h('table', { class: 'stats kombiMatrix' }, h('thead', null, head), h('tbody', null, ...rows, foot))));
+}
+
 function renderLineTable(st) {
   const { rows, total } = lineRows(st);
   if (!rows.length) return h('p', { class: 'placeholder' }, 'Noch keine Wechsel erfasst.');
-  return statsTable(LINE_COLS, rows, { total, clip: (r, c) => lineEvidence(st, r.key === 'gesamt' ? null : r.key, c.key) });
+  const table = statsTable(LINE_COLS, rows, { total, clip: (r, c) => lineEvidence(st, r.key === 'gesamt' ? null : r.key, c.key) });
+  if (!rows.some(r => zweitSicht(r.key))) return table;
+  return h('div', null, h('p', { class: 'hint', style: 'margin:0 0 6px' }, 'Blockmodell: V- und A-Einheiten zeigen dieselbe Spielzeit aus zwei Sichten. ' +
+    '„Gesamt“ = Verteidigungs-Einheiten + Sonderreihen (die A-Zeilen zählen nicht doppelt).'), table);
 }
 
 // Gegnerschüsse nach Ergebnis je Reihe (Schalter gegnerschussErgebnis); Quoten nur über bekannte Ergebnisse
@@ -7111,7 +7476,7 @@ function oppLineClip(r, c) {
 function renderOppLineTable(st) {
   const { rows, total } = lineRows(st);
   for (const r of [...rows, total]) r.range = st.range;
-  total.gsEreignisse = rows.flatMap(r => r.gsEreignisse || []);
+  total.gsEreignisse = rows.filter(r => !zweitSicht(r.key)).flatMap(r => r.gsEreignisse || []);
   if (!rows.length) return h('p', { class: 'placeholder' }, 'Noch keine Wechsel erfasst.');
   return statsTable(OPP_LINE_COLS, rows, { total, clip: oppLineClip });
 }
@@ -7148,7 +7513,7 @@ const ergLabel = erg => (ORT_ZEICHEN.find(z => z[0] === erg) || [, , erg])[2];
 // (eigene Schüsse: Schütze; Gegnerschüsse: auf dem Feld, Torwart eingeschlossen)
 function karteFilter(list, f) {
   return list.filter(s => {
-    if (f.line !== 'alle' && s.line !== f.line) return false;
+    if (f.line !== 'alle' && !shotHasLine(s, f.line)) return false;
     if (f.sit !== 'alle' && sitOf(s.line) !== f.sit) return false;
     if (f.erg === 'aufsTor' ? !(s.erg === 'tor' || s.erg === 'gehalten') : f.erg !== 'alle' && s.erg !== f.erg) return false;
     if (f.spieler) {
@@ -7231,7 +7596,8 @@ const karteLegende = () => h('div', { class: 'karteLegende' }, 'Symbole: ',
 function renderSchusskarte(range, pLabel2) {
   const f = statsUI.karte;
   const all = annotateShots(shotList()).filter(s => inR(range, s.time));
-  const usedLines = LINES.filter(l => all.some(s => s.line === l.key)).map(l => [l.key, l.label]);
+  const usedLines = [...UNIT_KEYS.filter(k => all.some(s => shotHasLine(s, k))).map(k => [k, lineLabel(k)]),
+    ...LINES.filter(l => all.some(s => s.line === l.key)).map(l => [l.key, l.label])];
   if (all.some(s => s.line === '_')) usedLines.push(['_', 'ohne Reihe']);
   if (f.line !== 'alle' && !usedLines.some(([k]) => k === f.line)) f.line = 'alle';
   const sel = karteFilter(all, f);
@@ -7313,8 +7679,8 @@ function renderMatrix(st) {
   const rowSum = a => order.reduce((s, b) => s + ((m[a] || {})[b] || 0), 0);
   // Klick: Ketten mit den betreffenden Pässen (Reihe beim Pass, wie in der Matrix)
   const line = statsUI.matrixLine;
-  const passChains = pred => chainsWhere(st.range, c => c.kette.slice(0, -1).some((k, i) =>
-    pred(k.spieler, c.kette[i + 1].spieler) && (line === 'alle' || lineAt(k.time) === line))).map(chain => ({ chain }));
+  const passChains = pred => mitEinheitSicht(line, () => chainsWhere(st.range, c => c.kette.slice(0, -1).some((k, i) =>
+    pred(k.spieler, c.kette[i + 1].spieler) && (line === 'alle' || lineAt(k.time) === line))).map(chain => ({ chain })));
   const pl0 = feat('playlist');
   const clk = (v, title, pred) => v && pl0 ? { class: 'clk', title: 'Klick: Szenen abspielen', onclick: () => openPlaylist(title, passChains(pred)) } : {};
   return h('table', { class: 'stats matrix' },
@@ -7352,9 +7718,9 @@ function svg(tag, attrs, ...kids) {
 const netXY = ([x, y]) => [30 + x * 3.4, 25 + y * 4.3];
 
 function renderNetwork(st, key, mode) {
-  const passes = st.passes.filter(p => p.line === key);
+  const passes = (zweitSicht(key) && st.passesA ? st.passesA : st.passes).filter(p => p.line === key);
   const contacts = {};
-  for (const c of st.contacts) if (c.line === key) contacts[c.id] = (contacts[c.id] || 0) + 1;
+  for (const c of (zweitSicht(key) && st.contactsA ? st.contactsA : st.contacts)) if (c.line === key) contacts[c.id] = (contacts[c.id] || 0) + 1;
 
   // Positionen: Reihe aus dem Setup an x/y der Formation, Torhüter unten, weitere Spieler am Rand
   const f = formationFor(key);
@@ -7476,8 +7842,11 @@ function exportGroups(gesamt) {
   const groups = [];
   const used = new Set();
   const active = id => { const p = gesamt.players[id]; return !!p && (p.eiszeit > 0 || p.kontakte > 0 || p.bullyG + p.bullyV > 0); };
-  for (const key of LINES.filter(l => !l.special).map(l => l.key)) {
-    const ids = game.reihen[key].slots.map(s => s.id)
+  // Blockmodell: Gruppen = Einheiten (V vor A) statt Reihe 1–3
+  const stammKeys = blockModell() ? UNIT_KEYS.filter(k => einheitByKey(k)) : LINES.filter(l => !l.special).map(l => l.key);
+  const stammSlots = key => isEinheitKey(key) ? einheitByKey(key).slots : game.reihen[key].slots;
+  for (const key of stammKeys) {
+    const ids = stammSlots(key).map(s => s.id)
       .filter(id => id && !used.has(id) && findPlayer(id) && findPlayer(id).position !== 'TW');
     ids.forEach(id => used.add(id));
     if (ids.length) groups.push({ name: lineLabel(key), stamm: key, ids });
@@ -7492,7 +7861,14 @@ function exportGroups(gesamt) {
 // Reihen-Schichten mit Nettodauer (ohne Unterbrechungen). Eine Schicht beginnt mit einem
 // Reihenwechsel (Doppeldruck zählt nicht) oder am Drittelbeginn für die Reihe, die noch auf
 // dem Feld steht, und endet mit dem nächsten Wechsel bzw. dem Drittelende.
+// Blockmodell: Schichten je Einheit (Verteidigung und Angriff getrennt), nach Beginn sortiert
 function computeShifts() {
+  if (!blockModell() || einheitSicht) return computeShiftsLauf();
+  const lauf = sicht => { einheitSicht = sicht; try { return computeShiftsLauf(); } finally { einheitSicht = null; } };
+  return [...lauf('v'), ...lauf('a')].sort((a, b) => a.start - b.start);
+}
+
+function computeShiftsLauf() {
   const still = stillstaende(); // O-Unterbrechungen + Tor bis Bully
   const net = (a, b) => (b - a) - overlapWith(a, b, still);
   const out = [];
@@ -7512,7 +7888,8 @@ function computeShifts() {
       running = ev.art === 'beginn';
       if (running) { periode = ev.nummer; open(ev.time); }
     } else if (ev.typ === 'wechsel' && running) {
-      if (cur && cur.key === ev.reihe) continue; // Doppeldruck
+      // Doppeldruck (bzw. im Blockmodell: diese Einheit bleibt auf dem Feld)
+      if (cur && cur.key === st.line) continue;
       close(ev.time);
       open(ev.time);
     } else if ((ev.typ === 'tor' || ev.typ === 'gegentor') && !ev.penalty && cur) { // Penalty-Tor färbt keine Schicht
@@ -7728,9 +8105,14 @@ function buildStatSheet(wb, title, st, groups, shifts) {
   const [g1, g2] = KZ.SCHICHTPHASEN_S;
   // Reihe 1–3, ÜZ, UZ immer; Spezial, ÜZ 2, UZ 2 und „ohne Reihe“ nur mit Eiszeit (Reihenfolge laut LINES)
   const hatEiszeit = k => st.lines[k] && st.lines[k].eiszeit > 0;
-  const lineKeys = [...LINES.filter(l => (!l.optional && l.key !== 'SPEZ') || hatEiszeit(l.key)).map(l => l.key), ...(hatEiszeit('_') ? ['_'] : [])];
+  // Blockmodell: statt Reihe 1–3 die Verteidigungs-Einheiten (sie decken die Zeit genau einmal ab);
+  // die Angriffs-Einheiten stehen unter „Gesamt“ (zweite Sicht auf dieselbe Zeit, nicht in der Summe)
+  const bl = blockModell();
+  const lineKeys = [...(bl ? UNIT_KEYS.filter(k => k[0] === 'V' && hatEiszeit(k)) : []),
+    ...LINES.filter(l => !(bl && !l.special) && ((!l.optional && l.key !== 'SPEZ') || hatEiszeit(l.key))).map(l => l.key), ...(hatEiszeit('_') ? ['_'] : [])];
+  const aKeys = bl ? UNIT_KEYS.filter(k => k[0] === 'A' && hatEiszeit(k)) : [];
   // Trennlinie nach der letzten normalen Reihe und nach der letzten ÜZ-/UZ-Reihe
-  const lineGroup = k => { const l = lineDef(k); return !l ? 'x' : !l.special ? 'n' : (l.sit === 'uez' || l.sit === 'uz') ? 'pp' : 'x'; };
+  const lineGroup = k => { const l = lineDef(k); return isEinheitKey(k) ? 'n' : !l ? 'x' : !l.special ? 'n' : (l.sit === 'uez' || l.sit === 'uz') ? 'pp' : 'x'; };
   const isGroupEnd = i => ['n', 'pp'].includes(lineGroup(lineKeys[i])) && lineGroup(lineKeys[i + 1]) !== lineGroup(lineKeys[i]);
   const first = rv + 2, lastLine = first + lineKeys.length - 1, gRow = lastLine + 1;
   const orDash = v => v == null ? '–' : v;
@@ -7827,22 +8209,28 @@ function buildStatSheet(wb, title, st, groups, shifts) {
   });
   writeLine(gRow, 'Gesamt', totals, true);
   rvCols.forEach(c => { cell(gRow, c).border = { top: MED }; });
+  // Blockmodell: Angriffs-Einheiten (ohne Summe); ggf. rückt die Schichtliste nach unten
+  aKeys.forEach((key, i) => writeLine(gRow + 2 + i, `${lineLabel(key)} (Angriff)`, st.lines[key], false));
+  if (aKeys.length) put(gRow + 1, 1, 'Angriffs-Einheiten (gleiche Zeit wie oben, nicht in „Gesamt“):', muted);
   // Farbskala Gegnerschüsse /10′ in Reihe 1–3: grün = wenig, rot = viel
   ws.addConditionalFormatting({ ref: `J${first}:J${first + 2}`, rules: [{ type: 'colorScale', priority: 1,
     cfvo: [{ type: 'min' }, { type: 'max' }], color: [xlArgb('C6EFCE'), xlArgb('FFC7CE')] }] });
 
   // Schichtliste
-  const sh = gRow + 3;
+  const sh = gRow + 3 + (aKeys.length ? aKeys.length + 1 : 0);
   put(sh, 1, 'Shifts', { font: xlFont({ bold: true }) });
   // Spalten aus LINES: normale Reihen ab C, Sonderreihen ab M (je 3 Spalten, davor die Spielerkürzel);
   // Spezial, ÜZ 2 und UZ 2 nur, wenn es Schichten gibt
-  const keys = LINES.filter(l => (!l.optional && l.key !== 'SPEZ') || shifts.some(s => s.key === l.key)).map(l => l.key);
+  // Blockmodell: Einheiten mit Schichten statt Reihe 1–3 (V vor A, je 3 Spalten; Sonderreihen danach)
+  const keys = bl
+    ? [...UNIT_KEYS.filter(k => shifts.some(s => s.key === k)), ...LINES.filter(l => l.special && (!l.optional && l.key !== 'SPEZ' || shifts.some(s => s.key === l.key))).map(l => l.key)]
+    : LINES.filter(l => (!l.optional && l.key !== 'SPEZ') || shifts.some(s => s.key === l.key)).map(l => l.key);
   const cols = {}, titles = {};
   let cN = 3, cS = 13;
   for (const k of keys) {
-    const l = lineDef(k);
-    if (l.special) { cols[k] = cS; cS += 3; } else { cols[k] = cN; cN += 3; }
-    titles[k] = l.title || l.label;
+    const l = lineDef(k) || { special: false };
+    if (bl) { cols[k] = cN; cN += 3; } else if (l.special) { cols[k] = cS; cS += 3; } else { cols[k] = cN; cN += 3; }
+    titles[k] = isEinheitKey(k) ? lineLabel(k) : l.title || l.label;
   }
   keys.forEach(k => put(sh, cols[k], titles[k], { font: xlFont({ bold: true }) }));
   const counters = {};
@@ -8154,7 +8542,7 @@ function buildEventSheet(wb) {
     if (ev.typ === 'markierung' && !feat('markierungen')) continue; // im Standardmodus nicht exportiert
     const g = ev.typ === 'gegnerschuss';
     ws.addRow([fmtTime(ev.time, true), Math.round(ev.time * 10) / 10, periodOf(ev.time),
-      TYPES[ev.typ].label, describe(ev), lineLabel(lineAt(ev.time)),
+      TYPES[ev.typ].label, describe(ev), reiheZelle(ev.time),
       ...(erg ? [g ? (mitTor.has(ev.id) ? 'Tor (Gegentor)' : oppResultLabel(ev.ergebnis)) : ev.typ === 'gegentor' ? 'Tor' : '',
         g && ev.blocker ? pl(ev.blocker) : ''] : [])]);
   }
@@ -8217,6 +8605,51 @@ function buildSchusskartenSheet(wb, gesamt) {
 }
 
 // Eine Zeile pro Schussversuch (eigene und Gegner) zum Weiterauswerten
+// Reihe auf dem Feld als Text (Ereignisse-Blatt); Blockmodell: „V1 + A2“
+function reiheZelle(t) {
+  const lu = lineupAt(t);
+  return lu.einheiten ? blockText(lu.einheiten) : lineLabel(lu.line);
+}
+
+// Blockmodell (Experiment): Kombinationsmatrix V × A je Abschnitt (Gesamt, Drittel)
+function buildKombiSheet(wb, blocks) {
+  const ws = wb.addWorksheet('Kombinationen');
+  const put = (r, c, v, o = {}) => { const x = ws.getCell(r, c); x.value = v; Object.assign(x, o); return x; };
+  const muted = { font: xlFont({ italic: true, color: xlArgb(XL.MUTED) }) };
+  put(1, 1, 'Kombinationsmatrix Verteidigung × Angriff' + expMark('reihenmodelle'), { font: xlFont({ bold: true }) });
+  put(2, 1, 'Je Zelle: Zeit (Videozeit ohne Stillstände, nur gleiche Stärke) · CF % (Schüsse für : gegen) · Tore:Gegentore (Plus/Minus, ohne Penaltys)', muted);
+  let r = 4;
+  for (const b of blocks) {
+    if (!b.st) continue;
+    const K = computeKombis(b.st), list = Object.values(K);
+    put(r, 1, b.label, { font: xlFont({ bold: true }) });
+    if (!list.length) { put(r, 2, 'keine Wechsel im Blockmodell', muted); r += 2; continue; }
+    const vs = UNIT_KEYS.filter(k => k[0] === 'V' && list.some(o => o.v === k));
+    const as = UNIT_KEYS.filter(k => k[0] === 'A' && list.some(o => o.a === k));
+    const sum = os => os.reduce((s, o) => ({ zeit: s.zeit + o.zeit, cf: s.cf + o.cf, ca: s.ca + o.ca, tore: s.tore + o.tore, gegentore: s.gegentore + o.gegentore }),
+      { zeit: 0, cf: 0, ca: 0, tore: 0, gegentore: 0 });
+    const text = o => {
+      if (!o || !o.zeit) return '–';
+      const cf = pctOf(o.cf, o.ca), pm = o.tore - o.gegentore;
+      return `${fmtTime(o.zeit)}\nCF ${cf == null ? '–' : Math.round(cf * 100) + ' %'} (${o.cf}:${o.ca})\n${o.tore}:${o.gegentore} (${pm > 0 ? '+' : pm < 0 ? '−' : '±'}${Math.abs(pm)})`;
+    };
+    const head = r + 1;
+    put(head, 1, 'V \\ A', { font: xlFont({ bold: true }), fill: xlFill(XL.GREY) });
+    [...as.map(a => lineLabel(a)), 'Summe'].forEach((t, j) => put(head, 2 + j, t, { font: xlFont({ bold: true }), fill: xlFill(XL.GREY), alignment: { horizontal: 'center' } }));
+    const rowsOut = [...vs.map(v => [lineLabel(v), ...as.map(a => K[v + '|' + a]), sum(list.filter(o => o.v === v))]),
+      ['Summe', ...as.map(a => sum(list.filter(o => o.a === a))), sum(list)]];
+    rowsOut.forEach(([label, ...cells], i) => {
+      put(head + 1 + i, 1, label, { font: xlFont({ bold: true }) });
+      cells.forEach((o, j) => put(head + 1 + i, 2 + j, text(o), { alignment: { wrapText: true, horizontal: 'center', vertical: 'middle' } }));
+      ws.getRow(head + 1 + i).height = 45;
+    });
+    r = head + rowsOut.length + 2;
+  }
+  ws.getColumn(1).width = 14;
+  for (let c = 2; c <= 6; c++) ws.getColumn(c).width = 18;
+  return ws;
+}
+
 function buildShotsSheet(wb) {
   const ws = wb.addWorksheet('Schüsse', { views: [{ state: 'frozen', ySplit: 2 }] });
   const ps = periods();
@@ -8236,7 +8669,7 @@ function buildShotsSheet(wb) {
   for (const s of annotateShots(shotList())) {
     const g = s.geo && s.geo.zone ? s.geo : null;
     ws.addRow([fmtTime(s.time, true), Math.round(s.time * 10) / 10, periodOf(s.time), s.team === 'ulm' ? 'VfB' : 'Gegner',
-      s.line === '_' ? '' : lineLabel(s.line), s.team === 'ulm' && s.schuetze ? pl(s.schuetze) : '', ergLabel(s.erg),
+      s.line === '_' ? '' : s.lineA ? `${lineLabel(s.lineV || s.line)} + ${lineLabel(s.lineA)}` : lineLabel(s.line), s.team === 'ulm' && s.schuetze ? pl(s.schuetze) : '', ergLabel(s.erg),
       s.ev.blocker ? pl(s.ev.blocker) : '', g ? r1(g.seite) : '', g ? r1(g.tiefe) : '', g ? r1(g.dist) : '', g ? Math.round(g.winkel) : '',
       g ? zoneLabel(g.zone) : s.geo && s.geo.ohneRichtung ? 'Richtung fehlt' : '', s.ort ? s.ort.x : '', s.ort ? s.ort.y : '',
       ...(arten ? [(s.arten || []).map(artLabel).join(', ')] : []), ...(paraden ? [s.parade ? paradeLabel(s.parade) : ''] : [])]);
@@ -8281,6 +8714,7 @@ async function buildWorkbook() {
   buildPassSheet(wb, gesamt, groups);
   if (feat('kennzahlenExport')) for (const [name, render, hint] of KZ_SHEETS) buildKzSheet(wb, name, render, hint, blocks);
   if (feat('schussort')) { buildSchusskartenSheet(wb, gesamt); buildShotsSheet(wb); }
+  if (feat('reihenmodelle') && blockModell()) buildKombiSheet(wb, blocks);
   buildEventSheet(wb);
   if (modus() === 'experiment') markExperimentWorkbook(wb);
   return wb;
