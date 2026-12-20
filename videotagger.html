@@ -331,6 +331,17 @@
     border: 1px solid var(--warn); background: #3a2d19;
   }
   #oppPanel button { display: inline-flex; gap: 6px; align-items: center; }
+  /* 6er-Gruppe: Leiste „draußen“ (Durchgang 1) und Korrektur (Durchgang 2) */
+  .rotPanel { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 6px 10px; margin-bottom: 10px;
+    border-radius: 6px; border: 1px solid var(--blue); background: rgba(75, 139, 214, .14); font-size: 13px; }
+  .rotPanel button { padding: 2px 9px; }
+  .rotPanel button.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .rotBox { margin: 12px 0 4px; }
+  .rotBox h4 { margin: 0 0 4px; font-size: 13px; }
+  .rotTable { border-collapse: collapse; font-size: 12px; margin-top: 4px; }
+  .rotTable th, .rotTable td { padding: 2px 4px; text-align: left; }
+  .rotTable select { font-size: 12px; padding: 1px 2px; }
+  .rotTable tr.custom td:first-child::after { content: ' ✎'; color: var(--muted); }
   #oppTools:empty { display: none; }
   /* Schussort-Skizze (β) */
   #ortPanel { padding: 8px 10px; margin-bottom: 10px; border-radius: 6px; border: 1px solid #3fb6b0; background: #142a28; }
@@ -626,6 +637,7 @@
     <div id="d1Panel">
       <div id="lastAction"></div>
       <div id="oppPanel" hidden></div>
+      <div id="rotPanel" class="rotPanel" hidden></div>
       <h2>Reihe aufs Feld</h2>
       <div class="btnGrid" id="lineButtons"></div>
       <h2>Ereignis erfassen</h2>
@@ -640,6 +652,7 @@
     <div id="d2Panel">
       <h2>Laufender Ballbesitz</h2>
       <div class="chainBox" id="chainBox"></div>
+      <div id="rotFixPanel" class="rotPanel" hidden></div>
       <div id="shotPanel" hidden>
         <strong>Schuss-Ergebnis:</strong>
         <span class="btnGrid" id="shotButtons" style="margin:0"></span>
@@ -758,6 +771,7 @@ const LINES = [
   { key: 'SPEZ', label: 'Spezial', short: 'Spez.', taste: '6', sit: 'spez', special: true, title: 'Spezial' },
 ];
 const lineDef = key => LINES.find(l => l.key === key);
+const GRUPPEN_LINES = ['1', '2', '3']; // diese Reihen können 6er-Gruppen sein (ein Mitglied mehr als Positionen)
 const linesOfSit = sit => LINES.filter(l => l.sit === sit).map(l => l.key);
 // Optionale Reihe (ÜZ 2/UZ 2) ist in Gebrauch, wenn sie im Setup, in einer Besetzung oder einem Wechsel vorkommt
 function lineInUse(key) {
@@ -869,6 +883,12 @@ const KZ = {
   PARADE_S: 4,              // was ≤ 4 s nach einem gehaltenen Schuss passiert
   RICHTUNG_MIN: 2,          // Plausibilität: ab 2 Schüssen aus der eigenen Hälfte in einem Drittel, die mehr als die
                             // Hälfte der Schüsse mit Ort sind → „Richtung vermutlich vertauscht“
+  // Reihenmodelle (6er-Gruppen, Blöcke)
+  ROTATION_KORREKTUR_S: 5,  // 6er-Gruppe: dieselbe Reihentaste ≤ 5 s danach (echte Zeit, nicht Videozeit) = nächster Kandidat für „draußen“
+  BLOCK_WECHSEL_S: 1,       // Blöcke: zwei Einheitentasten ≤ 1 s auseinander (Videozeit) = ein Wechsel
+  // Situationsfilter: Plausibilitätshinweis „Strafe aktiv, aber keine ÜZ/UZ-Reihe“
+  STRAFE_PRUEF_S: 120,      // die ersten 2 min geschätzte Spielzeit nach einer Strafe
+  STRAFE_TOLERANZ_S: 10,    // so lange darf nach der Strafe noch eine normale Reihe stehen (Wechsel)
 };
 // Funktions-Schalter: Eine Funktion ist aktiv, wenn ihr Wert 'standard' ist oder der Experimentmodus
 // läuft. Neue Funktionen starten mit 'experiment'; übernehmen in den Standard = Wert auf 'standard'.
@@ -890,6 +910,9 @@ const FEATURES = {
   schussort:            'experiment', // Schussort per Feldskizze, Angriffsrichtung je Drittel, Nachtragen (L), Schusskarten, Blätter „Schusskarten“/„Schüsse“
   schussartAuto:        'experiment', // Schussarten automatisch (Direktschuss, Abpraller, Konter, nach Bully, Fernschuss …)
   paradenAuto:          'experiment', // Paradenarten automatisch (gefangen, Abpraller gesichert/Gegner, ins Aus …)
+  reihenmodelle:        'experiment', // Auswertungen zu 6er-Gruppen und Blöcken: „Besetzungen“, „Pausen in der Rotation“, Kombinationsmatrix,
+                                      // Corsi/Fenwick je Einheit, Passmatrix nach Einheit (die Erfassung selbst ist Standard)
+  situationsfilter:     'experiment', // Auswertung: Situation Alle / 5 gegen 5 / Überzahl / Unterzahl (wirkt auf alles, auch Excel)
 };
 
 // Spielfeld je Spielmodus in Metern (Regeln Floorball Deutschland/IFF). Länge und Breite sind pro Spiel
@@ -1113,6 +1136,9 @@ function normalizeGame(g) {
       ohneTorwart: !!(old && old.ohneTorwart),
       formation: l.special ? (old && old.formation) || null : null,
     };
+    // 6er-Gruppe (nur R1–R3): Mitglieder und geänderte Rotationszeilen nur übernehmen, wenn vorhanden
+    if (GRUPPEN_LINES.includes(l.key) && old && Array.isArray(old.mitglieder)) def.mitglieder = old.mitglieder.slice();
+    if (GRUPPEN_LINES.includes(l.key) && old && old.rotation && typeof old.rotation === 'object') def.rotation = clone(old.rotation);
     if (l.special && !def.formation) {
       // Formation aus den vorhandenen Plätzen ableiten
       const f = clone(modeF);
@@ -1297,6 +1323,7 @@ function changed() {
   refreshLive(true);
   renderChain();
   renderOrtPanel();
+  renderRotPanel();
   if (session.view === 'auswertung') renderStats();
 }
 
@@ -1305,7 +1332,8 @@ function changed() {
 // ======================================================================
 
 // Feldbesetzung: gemeinsamer Zustand für lineupAt und die Auswertung
-const newLineupState = () => ({ line: null, slots: [], ohneTorwart: false, torwart: game.torwartStart });
+// draussen: 6er-Gruppe – wer in dieser Schicht draußen sitzt (sonst null)
+const newLineupState = () => ({ line: null, slots: [], ohneTorwart: false, torwart: game.torwartStart, draussen: null });
 
 const slotsOf = def => def.slots.filter(s => s.id).map(s => ({ pos: s.pos, id: s.id }));
 
@@ -1314,6 +1342,7 @@ function applyLineupEvent(s, ev) {
     s.line = ev.reihe;
     s.slots = ev.spieler.map(x => ({ pos: x.pos, id: x.id }));
     s.ohneTorwart = !!ev.ohneTorwart;
+    s.draussen = ev.draussen || null;
   } else if (ev.typ === 'einzelwechsel') {
     if (ev.raus === s.torwart) s.torwart = ev.rein;
     else {
@@ -1322,7 +1351,7 @@ function applyLineupEvent(s, ev) {
     }
   } else if (ev.typ === 'aufstellung' && s.line && ev.reihen[s.line]) {
     // Neue Drittel-Besetzung gilt auch für die Reihe, die gerade auf dem Feld steht
-    s.slots = slotsOf(ev.reihen[s.line]);
+    s.slots = lineSpieler(ev.reihen[s.line], s.draussen);
     s.ohneTorwart = !!ev.reihen[s.line].ohneTorwart;
   }
 }
@@ -1418,7 +1447,7 @@ function toggleBullyPick(id) {
 function describe(ev) {
   switch (ev.typ) {
     case 'wechsel':
-      return `${lineLabel(ev.reihe)}: ${ev.spieler.map(s => nr(s.id)).join(' · ')}${ev.ohneTorwart ? ' (ohne TW)' : ''}`;
+      return `${lineLabel(ev.reihe)}${ev.draussen ? ` (ohne ${nr(ev.draussen)})` : ''}: ${ev.spieler.map(s => nr(s.id)).join(' · ')}${ev.ohneTorwart ? ' (ohne TW)' : ''}`;
     case 'einzelwechsel':
       return `${pl(ev.raus)} raus → ${pl(ev.rein)} rein`;
     case 'gegnerschuss':
@@ -1470,16 +1499,163 @@ function record(ev, flashText) {
   return ev;
 }
 
+// ---------- 6er-Gruppen: Rotation 6 auf 5 (Erfassung = Standard) ----------
+// Eine Reihe R1–R3 kann ein Mitglied mehr haben als Positionen: def.mitglieder = alle Mitglieder in
+// Gruppenreihenfolge (Stammbesetzung + Springer). Der Springer ist das Mitglied ohne Stammposition.
+// def.rotation = nur geänderte Zeilen { draussenId: [{ pos, id }] }; fehlt eine Zeile, gilt die Vorbelegung:
+// Sitzt der Springer draußen, spielt die Stammbesetzung; sonst übernimmt der Springer die frei werdende Position.
+// Das Wechsel-Ereignis speichert weiter die tatsächliche Besetzung (spieler[]) und zusätzlich draussen.
+function gruppeOf(def) {
+  if (!def || !Array.isArray(def.mitglieder)) return null;
+  const stamm = def.slots.map(s => s.id);
+  const mitglieder = def.mitglieder.filter(Boolean);
+  if (!stamm.length || stamm.some(id => !id) || new Set(mitglieder).size !== mitglieder.length ||
+    mitglieder.length !== stamm.length + 1 || !stamm.every(id => mitglieder.includes(id))) return null;
+  return { mitglieder, springer: mitglieder.find(id => !stamm.includes(id)) };
+}
+const springerOf = def => (gruppeOf(def) || {}).springer || null;
+
+// Springer setzen/entfernen; Mitglieder = Stammbesetzung (Positionsreihenfolge) + Springer
+function setSpringer(def, id) {
+  const stamm = def.slots.map(s => s.id).filter(Boolean);
+  if (id && !stamm.includes(id)) def.mitglieder = [...stamm, id];
+  else { delete def.mitglieder; delete def.rotation; }
+}
+// Nach Änderung der Stammbesetzung: Mitglieder nachführen (Springer bleibt, wenn er nicht in die Stammbesetzung gewechselt ist)
+function syncMitglieder(def, alterSpringer) {
+  if (!Array.isArray(def.mitglieder)) return;
+  setSpringer(def, alterSpringer);
+}
+
+const defaultRotation = (def, g, draussen) => def.slots.map(s => ({ pos: s.pos, id: s.id === draussen ? g.springer : s.id }));
+
+function rotationFor(def, draussen) {
+  const g = gruppeOf(def);
+  if (!g) return slotsOf(def);
+  const r = def.rotation && def.rotation[draussen];
+  const ok = Array.isArray(r) && r.length === def.slots.length && r.every((s, i) => s && s.pos === def.slots[i].pos &&
+    s.id && s.id !== draussen && g.mitglieder.includes(s.id)) && new Set(r.map(s => s.id)).size === r.length;
+  return ok ? r.map(s => ({ pos: s.pos, id: s.id })) : defaultRotation(def, g, draussen);
+}
+
+// Besetzung einer Reihe für einen Wechsel: 6er-Gruppe laut Rotationstabelle, sonst die eingetragenen Plätze
+const lineSpieler = (def, draussen) => gruppeOf(def) && draussen ? rotationFor(def, draussen) : slotsOf(def);
+
+// Rotationszeile ändern: Spieler id auf Position pos; wer dort stand, tauscht den Platz (die Zeile bleibt gültig)
+function setRotation(def, draussen, pos, id) {
+  const g = gruppeOf(def);
+  if (!g) return;
+  const row = rotationFor(def, draussen);
+  const ziel = row.find(s => s.pos === pos), alt = row.find(s => s.id === id);
+  if (!ziel || ziel.id === id) return;
+  if (alt) alt.id = ziel.id;
+  ziel.id = id;
+  def.rotation = def.rotation || {};
+  if (JSON.stringify(row) === JSON.stringify(defaultRotation(def, g, draussen))) delete def.rotation[draussen];
+  else def.rotation[draussen] = row;
+  if (!Object.keys(def.rotation).length) delete def.rotation;
+}
+
+// Vorschlag „draußen“: das Mitglied, das am längsten nicht mehr draußen saß (nie = zuerst); Gleichstand: Gruppenreihenfolge.
+// Gezählt werden die Wechsel dieser Reihe vor t (ohne das Ereignis exceptId).
+function draussenKandidaten(key, t, g, exceptId) {
+  const last = {};
+  for (const e of events) {
+    if (e.time > t) break;
+    if (e.typ === 'wechsel' && e.reihe === key && e.draussen && e.id !== exceptId) last[e.draussen] = e.time;
+  }
+  return g.mitglieder.map((id, i) => ({ id, i, t: last[id] ?? -Infinity })).sort((a, b) => a.t - b.t || a.i - b.i).map(x => x.id);
+}
+
+// Leiste „draußen“ nach einem Wechsel einer 6er-Gruppe: offen bis zur nächsten Eingabe. Dieselbe Reihentaste
+// ≤ KZ.ROTATION_KORREKTUR_S (echte Zeit) danach = nächster Kandidat; Klick in der Leiste = direkt wählen.
+let rotBar = null; // { id, key, wall, stamp }
+let rotStamp = 0;
+// Korrektur aus Durchgang 2: { evId, id } = Wechsel, in dem #id laut Tool draußen saß, aber am Ball war
+let rotFix = null;
+
+function setDraussen(evId, draussen) {
+  const ev = events.find(e => e.id === evId);
+  if (!ev || ev.typ !== 'wechsel') return;
+  const def = lineDefAt(ev.time, ev.reihe);
+  if (!gruppeOf(def)) return;
+  replaceEvent({ ...ev, draussen, spieler: rotationFor(def, draussen) });
+  flash(`${lineLabel(ev.reihe)} (ohne ${nr(draussen)})`);
+}
+
+function rotateNext() {
+  const ev = events.find(e => e.id === rotBar.id);
+  const g = ev && gruppeOf(lineDefAt(ev.time, ev.reihe));
+  if (!g) { rotBar = null; return; }
+  const k = draussenKandidaten(ev.reihe, ev.time, g, ev.id);
+  rotBar.wall = Date.now();
+  rotBar.stamp = ++rotStamp;
+  setDraussen(ev.id, k[(k.indexOf(ev.draussen) + 1) % k.length]);
+}
+
+const closeRotBar = () => { if (rotBar) { rotBar = null; renderRotPanel(); } };
+
+function renderRotPanel() {
+  const panel = $('rotPanel');
+  if (!panel) return;
+  const ev = rotBar && events.find(e => e.id === rotBar.id);
+  const def = ev && lineDefAt(ev.time, ev.reihe), g = def && gruppeOf(def);
+  if (rotBar && !g) rotBar = null;
+  panel.hidden = !rotBar;
+  panel.textContent = '';
+  if (rotBar) {
+    const l = lineDef(ev.reihe);
+    panel.append(h('strong', null, `${l.label} ${fmtTime(ev.time, true)} – draußen: `),
+      ...g.mitglieder.map(id => h('button', { class: id === ev.draussen ? 'active' : null, title: pl(id),
+        onclick: () => { setDraussen(ev.id, id); rotBar.stamp = ++rotStamp; } }, nr(id))),
+      h('span', { class: 'hint' }, `nochmal ${l.taste} = nächster (≤ ${KZ.ROTATION_KORREKTUR_S} s) · Klick = wählen · Video läuft weiter`));
+  }
+  const fp = $('rotFixPanel');
+  if (!fp) return;
+  const w = rotFix && events.find(e => e.id === rotFix.evId);
+  const wg = w && gruppeOf(lineDefAt(w.time, w.reihe));
+  if (rotFix && (!wg || w.draussen !== rotFix.id)) rotFix = null;
+  fp.hidden = !rotFix;
+  fp.textContent = '';
+  if (rotFix) {
+    fp.append(h('strong', null, `Rotation korrigieren: ${nr(rotFix.id)} war in dieser Schicht auf dem Feld (${lineLabel(w.reihe)} ${fmtTime(w.time, true)}). Stattdessen saß draußen: `),
+      ...wg.mitglieder.filter(id => id !== rotFix.id).map(id => h('button', { title: pl(id),
+        onclick: () => { const evId = rotFix.evId; rotFix = null; setDraussen(evId, id); renderRotPanel(); } }, nr(id))),
+      h('button', { onclick: () => { rotFix = null; renderRotPanel(); } }, 'nein, passt'));
+  }
+}
+
+// Durchgang 2: Spieler am Ball, der laut Tool in der Rotation draußen sitzt → Korrektur anbieten
+function maybeRotFix(id, t) {
+  const lu = lineupAt(t);
+  if (!lu.draussen || lu.draussen !== id || lu.slots.some(s => s.id === id)) return;
+  let w = null;
+  for (const e of events) { if (e.time > t) break; if (e.typ === 'wechsel') w = e; }
+  if (!w || w.draussen !== id) return;
+  rotFix = { evId: w.id, id };
+  renderRotPanel();
+}
+
+// Anzeige der Reihe auf dem Feld, z. B. „Reihe 1 (ohne #10)“
+const lineText = lu => !lu.line ? 'keine Reihe' : lineLabel(lu.line) + (lu.draussen ? ` (ohne ${nr(lu.draussen)})` : '');
+
 // Ein Wechsel übernimmt die Besetzung, die zur Videozeit gilt (auch nachträglich in früheren Dritteln).
 function actLine(key, t) {
+  // 6er-Gruppe: dieselbe Taste kurz danach = nächster Kandidat für „draußen“ (kein neuer Wechsel)
+  if (rotBar && rotBar.key === key && Date.now() - rotBar.wall <= KZ.ROTATION_KORREKTUR_S * 1000 &&
+    events.some(e => e.id === rotBar.id)) { rotateNext(); return; }
   const def = lineDefAt(t, key);
-  const spieler = slotsOf(def);
+  const g = GRUPPEN_LINES.includes(key) && gruppeOf(def);
+  const draussen = g ? draussenKandidaten(key, t, g)[0] : null;
+  const spieler = g ? rotationFor(def, draussen) : slotsOf(def);
   if (!spieler.length) {
     notice(`${lineLabel(key)} ist ${aufstellungEventAt(t) ? 'in der Besetzung dieses Drittels' : 'im Setup'} nicht besetzt.`, 'warn');
     return;
   }
   bullyPick = null;
-  record({ typ: 'wechsel', time: t, reihe: key, spieler, ohneTorwart: !!def.ohneTorwart }, lineLabel(key));
+  const ev = record({ typ: 'wechsel', time: t, reihe: key, spieler, ohneTorwart: !!def.ohneTorwart, ...(g ? { draussen } : {}) },
+    g ? `${lineLabel(key)} (ohne ${nr(draussen)})` : lineLabel(key));
+  if (g) { rotBar = { id: ev.id, key, wall: Date.now(), stamp: ++rotStamp }; renderRotPanel(); }
 }
 
 function actShot(t) {
@@ -2486,7 +2662,10 @@ for (const a of D1_ACTIONS) D1_KEYS[a.key] = a.run;
 function capture(run) {
   if (!state.file) { notice('Bitte zuerst das Spielvideo wählen.', 'warn'); return; }
   if (ortPick) { flash('Erst Schussort wählen (Esc = unbekannt)'); return; }
+  const stamp = rotBar && rotBar.stamp;
   run(captureTime());
+  // Leiste „draußen“ (6er-Gruppe) bleibt nur bis zur nächsten Eingabe offen
+  if (rotBar && rotBar.stamp === stamp) closeRotBar();
 }
 
 // Videozeit einer Eingabe; Reaktionsausgleich (Experiment): bei laufendem Video Reaktionszeit × Tempo abziehen
@@ -2548,6 +2727,7 @@ function chainAddPlayer(id, t) {
     chain.kette.push({ spieler: id, time: t });
   });
   flash(nr(id));
+  maybeRotFix(id, t);
 }
 
 // Spielertaste in Durchgang 2: Belegung aus der Formation der Reihe auf dem Feld, 6 = Torwart
@@ -2817,9 +2997,14 @@ function lineupDialog(title, vorlage, richtungOpt) {
     for (const l of LINES) {
       const src = vorlage[l.key] || game.reihen[l.key];
       const def = { slots: clone(src.slots || []), bully: src.bully, ohneTorwart: !!src.ohneTorwart };
+      if (GRUPPEN_LINES.includes(l.key) && Array.isArray(src.mitglieder)) def.mitglieder = src.mitglieder.slice();
+      if (GRUPPEN_LINES.includes(l.key) && src.rotation) def.rotation = clone(src.rotation);
       syncSlots(def, formationFor(l.key)); // an die aktuelle Formation anpassen
       data[l.key] = def;
     }
+    // 6er-Gruppen: Rotationstabellen unter den Reihen, bei jeder Änderung neu aufgebaut
+    const rotWrap = h('div');
+    const renderRot = () => { rotWrap.textContent = ''; rotWrap.append(...GRUPPEN_LINES.map(k => rotationTable(k, data[k], renderRot)).filter(Boolean)); };
 
     const grid = h('div', { class: 'reihenGrid' });
     for (const l of LINES) {
@@ -2838,8 +3023,9 @@ function lineupDialog(title, vorlage, richtungOpt) {
       def.slots.forEach((s, i) => {
         const p = f.pos.find(p => p.id === s.pos) || { label: s.pos };
         card.append(h('div', { class: 'slot', 'data-i': i }, h('span', { class: 'pos' }, p.label),
-          playerSelect(s.id, v => { s.id = v || null; markDup(); })));
+          playerSelect(s.id, v => { setSlotPlayer(def, s, v); markDup(); renderRot(); })));
       });
+      if (GRUPPEN_LINES.includes(l.key)) card.append(springerRow(def, renderRot));
       card.append(h('div', { class: 'slot bullyRow' }, h('span', { class: 'pos' }, 'Bully'),
         selectEl([['', '– keiner –'], ...f.pos.map(p => [p.id, p.label])], def.bully || '', v => { def.bully = v || null; })));
       if (l.key === 'SPEZ') {
@@ -2851,6 +3037,7 @@ function lineupDialog(title, vorlage, richtungOpt) {
       markDup();
     }
 
+    renderRot();
     const ok = h('button', { type: 'submit', class: 'primary' }, 'Übernehmen (Enter)');
     const form = h('form', { method: 'dialog' },
       h('h3', null, title),
@@ -2860,6 +3047,7 @@ function lineupDialog(title, vorlage, richtungOpt) {
         h('strong', null, `Angriff VfB im ${periodLabel(richtungOpt.nummer)} (Kamerasicht)${BETA}: `), ...dirBtns,
         h('span', { class: 'ortHint' }, richtungOpt.value ? 'Vorschlag: gewechselt gegenüber dem vorigen Drittel · ← → ändern' : '← → wählen (für den Schussort)')) : null,
       grid,
+      rotWrap,
       h('div', { class: 'dlgBtns' },
         h('button', { type: 'button', onclick: () => dlg.close() }, 'Abbrechen'),
         ok));
@@ -2903,13 +3091,21 @@ async function editAufstellung(ev) {
   const upd = { ...ev, reihen };
   const r = aufstellungRange(ev);
   const affected = events.filter(w => w.typ === 'wechsel' && w.time >= r.t0 && w.time < r.t1 && reihen[w.reihe]);
-  const changedWechsel = affected.filter(w =>
-    JSON.stringify(w.spieler) !== JSON.stringify(slotsOf(reihen[w.reihe])) || !!w.ohneTorwart !== !!reihen[w.reihe].ohneTorwart);
+  // 6er-Gruppe: Wer draußen saß, bleibt; ist er kein Mitglied mehr, gilt der Vorschlag zu dieser Zeit
+  const neu = w => {
+    const def = reihen[w.reihe], g = GRUPPEN_LINES.includes(w.reihe) && gruppeOf(def);
+    const draussen = !g ? null : g.mitglieder.includes(w.draussen) ? w.draussen : draussenKandidaten(w.reihe, w.time, g, w.id)[0];
+    const out = { ...w, spieler: g ? rotationFor(def, draussen) : slotsOf(def), ohneTorwart: !!def.ohneTorwart };
+    if (g) out.draussen = draussen; else delete out.draussen;
+    return out;
+  };
+  const sig = w => JSON.stringify([w.spieler, !!w.ohneTorwart, w.draussen || null]);
+  const changedWechsel = affected.filter(w => sig(neu(w)) !== sig(w));
   const list = [upd];
   if (changedWechsel.length && confirm(
     `${changedWechsel.length} Wechsel in diesem Drittel passen nicht mehr zur geänderten Besetzung.\n\n` +
     'Sollen sie an die neue Besetzung angepasst werden? (Einzelwechsel bleiben erhalten.)')) {
-    for (const w of changedWechsel) list.push({ ...w, spieler: slotsOf(reihen[w.reihe]), ohneTorwart: !!reihen[w.reihe].ohneTorwart });
+    for (const w of changedWechsel) list.push(neu(w));
   }
   replaceEvents(list);
   notice(list.length > 1 ? `Besetzung geändert, ${list.length - 1} Wechsel angepasst.` : 'Besetzung geändert.');
@@ -2924,7 +3120,14 @@ async function editEvent(id) {
   switch (ev.typ) {
     case 'wechsel':
       fields.push(
-        { name: 'reihe', label: 'Reihe', type: 'select', options: LINES.map(l => [l.key, l.label]), value: ev.reihe },
+        { name: 'reihe', label: 'Reihe', type: 'select', options: LINES.map(l => [l.key, l.label]), value: ev.reihe });
+      {
+        // 6er-Gruppe: wer saß in dieser Schicht draußen (Besetzung dann laut Rotationstabelle)
+        const g = GRUPPEN_LINES.includes(ev.reihe) && gruppeOf(lineDefAt(ev.time, ev.reihe));
+        if (g) fields.push({ name: 'draussen', label: 'Draußen (Rotation)', type: 'select',
+          options: g.mitglieder.map(id => [id, pl(id)]), value: ev.draussen || g.springer });
+      }
+      fields.push(
         { type: 'info', text: `Spieler: ${ev.spieler.map(s => `${posLabel(ev.reihe, s.pos)} ${pl(s.id)}`).join(', ')}. ` +
           'Bei geänderter Reihe oder Zeit wird die Besetzung übernommen, die zu dieser Zeit gilt. ' +
           'Einzelne Spieler über einen Einzelwechsel ändern.' });
@@ -3032,10 +3235,17 @@ async function editEvent(id) {
   }
   switch (ev.typ) {
     case 'wechsel':
-      if (v.reihe !== ev.reihe || upd.time !== ev.time) {
+      if (v.reihe !== ev.reihe || upd.time !== ev.time || (v.draussen && v.draussen !== ev.draussen)) {
         const def = lineDefAt(upd.time, v.reihe);
+        const g = GRUPPEN_LINES.includes(v.reihe) && gruppeOf(def);
         upd.reihe = v.reihe;
-        upd.spieler = slotsOf(def);
+        if (g) {
+          upd.draussen = g.mitglieder.includes(v.draussen) ? v.draussen : draussenKandidaten(v.reihe, upd.time, g, ev.id)[0];
+          upd.spieler = rotationFor(def, upd.draussen);
+        } else {
+          delete upd.draussen;
+          upd.spieler = slotsOf(def);
+        }
         upd.ohneTorwart = !!def.ohneTorwart;
       }
       break;
@@ -4030,6 +4240,43 @@ function playerSelect(value, onchange) {
   return s;
 }
 
+// ---------- 6er-Gruppe im Setup und in der Besetzung pro Drittel ----------
+// Springer = Mitglied ohne Stammposition (auch wenn die Gruppe gerade unvollständig ist)
+const rawSpringer = def => Array.isArray(def.mitglieder) ? def.mitglieder.find(id => id && !def.slots.some(s => s.id === id)) || null : null;
+
+function springerRow(def, onChange) {
+  return h('div', { class: 'slot', title: '6. Mitglied (Springer): Rotation 6 auf 5 – beim Wechsel schlägt das Tool vor, wer draußen sitzt' },
+    h('span', { class: 'pos' }, '6.'),
+    playerSelect(rawSpringer(def), v => { setSpringer(def, v || null); onChange(); }));
+}
+
+// Spieler einer Reihe ändern: Mitglieder der 6er-Gruppe nachführen
+function setSlotPlayer(def, slot, id) {
+  const sp = rawSpringer(def);
+  slot.id = id || null;
+  syncMitglieder(def, sp);
+}
+
+// Rotationstabelle: je Mitglied „wenn er draußen sitzt → Besetzung der Positionen“
+function rotationTable(key, def, onChange) {
+  const g = gruppeOf(def);
+  if (!g) return null;
+  const f = formationFor(key);
+  const posLbl = id => (f.pos.find(p => p.id === id) || { label: id }).label;
+  return h('div', { class: 'rotBox' },
+    h('h4', null, `${lineLabel(key)}: Rotation – wer draußen sitzt → Besetzung`),
+    h('table', { class: 'rotTable' },
+      h('tr', null, h('th', null, 'draußen'), ...def.slots.map(s => h('th', null, posLbl(s.pos)))),
+      ...g.mitglieder.map(d => h('tr', { class: def.rotation && def.rotation[d] ? 'custom' : null },
+        h('td', null, `${pl(d)}${d === g.springer ? ' (Springer)' : ''}`),
+        ...rotationFor(def, d).map(s => h('td', null,
+          selectEl(g.mitglieder.filter(id => id !== d).map(id => [id, nr(id)]), s.id, v => { setRotation(def, d, s.pos, v); onChange(); })))))),
+    def.rotation ? h('button', { type: 'button', onclick: () => { delete def.rotation; onChange(); } }, 'Vorbelegung wiederherstellen') : null,
+    h('p', { class: 'hint' }, 'Vorbelegung: Sitzt der Springer draußen, spielt die Stammbesetzung; sonst übernimmt der Springer die ' +
+      'frei werdende Position. Jede Zeile ist änderbar (✎ = geändert); der gewählte Spieler tauscht mit dem bisherigen. ' +
+      'Beim Wechsel schlägt das Tool vor, wer draußen sitzt: wer am längsten nicht mehr draußen saß.'));
+}
+
 function renderReihen() {
   const box = $('reihenBox');
   if (!box) return;
@@ -4056,8 +4303,9 @@ function renderReihen() {
       const dup = s.id && ids.filter(x => x === s.id).length > 1;
       card.append(h('div', { class: 'slot' + (dup ? ' dup' : ''), title: dup ? 'Spieler doppelt in dieser Reihe' : `Taste ${p.taste || '–'} in Durchgang 2` },
         h('span', { class: 'pos' }, p.label),
-        playerSelect(s.id, v => { s.id = v || null; persist(); renderReihen(); })));
+        playerSelect(s.id, v => { setSlotPlayer(def, s, v); persist(); renderReihen(); })));
     }
+    if (GRUPPEN_LINES.includes(l.key)) card.append(springerRow(def, () => { persist(); renderReihen(); }));
     card.append(h('div', { class: 'slot bullyRow' }, h('span', { class: 'pos' }, 'Bully'),
       selectEl([['', '– keiner –'], ...f.pos.map(p => [p.id, p.label])], def.bully || '',
         v => { def.bully = v || null; persist(); refreshLive(true); })));
@@ -4075,7 +4323,9 @@ function renderReihen() {
     grid.append(card);
   }
   box.append(grid,
+    ...GRUPPEN_LINES.map(k => rotationTable(k, game.reihen[k], () => { persist(); renderReihen(); })).filter(Boolean),
     h('p', { class: 'hint' }, 'Die Kaderposition (V/F/C/S) dient nur der Sortierung der Auswahllisten. ' +
+      '„6.“ = sechstes Mitglied (Springer) für eine 6er-Gruppe in Reihe 1–3. ' +
       '„Bully“ = Standard-Bullyposition der Reihe: Wer dort steht, nimmt das Bully (auch nach einem Einzelwechsel). ' +
       'Sonderreihen: zusätzliche Plätze heißen F6, F7 … und bekommen die Tasten 7, 8, 9.'));
   if (LINES.some(l => l.optional && !showOptionalLines && !lineInUse(l.key))) {
@@ -4518,7 +4768,7 @@ function refreshLive(force) {
   const bully = bullyPlayer(lu);
   overlayInfo.drittel = !d.nummer ? 'Drittel –'
     : d.laeuft ? periodLabel(d.nummer) : `${periodLabel(d.nummer)} beendet`;
-  overlayInfo.reihe = lu.line ? lineLabel(lu.line) : 'keine Reihe';
+  overlayInfo.reihe = lineText(lu);
   // Laufende Unterbrechung: unabhängig von der Signatur unten immer aktuell halten
   const pz = unterbrechungAt(t);
   overlayInfo.pause = pz ? `⏸ ${grund(pz.grund).banner}` : '';
@@ -4721,7 +4971,7 @@ function computeSegments() {
     if (running && t > prev) {
       const ids = onFieldIds(s);
       for (const id of ids) if (!stint[id]) newStint(id);
-      segs.push({ t0: prev, t1: t, line: s.line, ids, periode, stints: Object.fromEntries(ids.map(id => [id, stint[id]])) });
+      segs.push({ t0: prev, t1: t, line: s.line, ids, periode, stints: Object.fromEntries(ids.map(id => [id, stint[id]])), draussen: s.draussen });
     }
     prev = Math.max(prev, t);
   };
@@ -4807,7 +5057,7 @@ const emptyPlayerStats = id => ({
   id, eiszeit: 0, spielzeit: 0, einsaetze: 0, ballgewinne: 0, loseBaelle: 0,
   s_tor: 0, s_gehalten: 0, s_geblockt: 0, s_vorbei: 0, schuesse: 0,
   bullyG: 0, bullyV: 0, paesse: 0, fehlpaesse: 0, ballverluste: 0, plusMinus: 0, kontakte: 0,
-  proEinsatz: null, bullyQ: null, passQ: null,
+  proEinsatz: null, bullyQ: null, passQ: null, pausen: 0,
 });
 
 // range: { t0, t1 } = nur dieser Zeitbereich (ein Drittel), null = ganzes Spiel.
@@ -4850,6 +5100,10 @@ function computeStats(range = null) {
   for (const ev of events) {
     if (!inRange(ev.time)) continue;
     switch (ev.typ) {
+      case 'wechsel':
+        // 6er-Gruppe: Pausen in der Rotation (wer in dieser Schicht draußen saß)
+        if (ev.draussen) get(ev.draussen).pausen++;
+        break;
       case 'bully':
         if (ev.spieler) ev.gewonnen ? get(ev.spieler).bullyG++ : get(ev.spieler).bullyV++;
         break;
@@ -4928,6 +5182,9 @@ function computeStats(range = null) {
         const list = lineMembers[l.key] = lineMembers[l.key] || [];
         if (!list.some(m => m.id === s.id)) list.push({ id: s.id, pos: s.pos });
       }
+      // 6er-Gruppe: der Springer gehört ebenfalls zur Reihe
+      const sp = GRUPPEN_LINES.includes(l.key) && springerOf(def);
+      if (sp) addAssign(sp, l.key);
     }
   }
   const played = {};       // id -> Set(lineKey): tatsächlich gespielt (Eiszeit in dieser Reihe)
@@ -5532,6 +5789,8 @@ const PLAYER_COLS = [
   { head: 'Spielzeit (gesch.)', key: 'spielzeit', time: true, exp: 'spielzeitGeschaetzt', title: 'Eiszeit × Faktor des Drittels (Stillstand bei Ball im Aus gleichmäßig verteilt)' },
   { head: 'Einsätze', key: 'einsaetze', title: 'Jeder Reihen-Einsatz zählt einzeln, auch ohne Verlassen des Feldes.' },
   { head: 'Ø Einsatz', key: 'proEinsatz', time: true },
+  { head: 'Pausen in der Rotation', key: 'pausen', exp: 'reihenmodelle', when: () => hatGruppen(),
+    title: '6er-Gruppe: wie oft der Spieler beim Wechsel seiner Gruppe draußen saß (Rotation 6 auf 5)' },
   { head: 'Ballgewinne', key: 'ballgewinne' },
   { head: 'Lose Bälle', key: 'loseBaelle', exp: 'loseBaelle', title: 'Erster Spieler einer Kette mit Start „loser Ball“ (Taste G)' },
   { head: 'Rück-eroberungen', key: 'rueckeroberungen', exp: 'loseBaelle', title: 'Ballgewinne + lose Bälle' },
@@ -5569,7 +5828,9 @@ const PLAYER_COLS = [
 ];
 
 // Spalten, deren Schalter aktiv ist; Kopf und Hinweis dürfen vom Modus abhängen (Funktion)
-const activeCols = cols => cols.filter(c => !c.exp || feat(c.exp));
+const activeCols = cols => cols.filter(c => (!c.exp || feat(c.exp)) && (!c.when || c.when()));
+// Spiel mit 6er-Gruppe (mindestens ein Wechsel mit „draußen“)
+const hatGruppen = () => events.some(e => e.typ === 'wechsel' && e.draussen);
 const colHead = c => (typeof c.head === 'function' ? c.head() : c.head) + (c.exp ? expMark(c.exp) : '');
 const colTitle = c => typeof c.title === 'function' ? c.title() : c.title;
 
@@ -5906,6 +6167,8 @@ function renderStats() {
     panel('Plausibilitätschecks (ganzes Spiel)', renderChecks(plausibility(all))),
     panel(`Spieler – ${pLabel2}`, h('div', { class: 'tableWrap' }, renderPlayerTable(st))),
     panel(`Reihenvergleich – ${pLabel2}`, h('div', { class: 'tableWrap' }, renderLineTable(st))),
+    ...(feat('reihenmodelle') && hatGruppen() && computeBesetzungen(st).length
+      ? [panel(`6er-Gruppen: Besetzungen${expMark('reihenmodelle')} – ${pLabel2}`, renderBesetzungen(st))] : []),
     ...(penaltiesIn(range).length ? [panel(`Penaltys – ${pLabel2}`, renderPenaltyTable(range))] : []),
     ...(feat('ballbilanz') ? [panel(`Ballsicherheit${expMark('ballbilanz')} – ${pLabel2}`, h('div', null,
       h('p', { class: 'hint', style: 'margin:0 0 6px' }, 'Ballbilanz = (Ballgewinne + lose Bälle) − (Fehlpässe + Ballverluste). ' +
@@ -6721,6 +6984,86 @@ function renderPlayerTable(st) {
   if (!rows.length) return h('p', { class: 'placeholder' }, 'Noch kein Kader angelegt.');
   return statsTable(PLAYER_COLS, rows, { group: { F: 'Feldspieler', TW: 'Torhüter' },
     clip: (r, c) => playerEvidence(st, r.id, c.key) });
+}
+
+// ---------- 6er-Gruppen: Besetzungen (Experiment, Schalter reihenmodelle) ----------
+// Je Gruppe und „ohne X“: Eiszeit, Einsätze, CF/CA, CF %, Tore/Gegentore, Pass %. Zeit aus den Abschnitten
+// (st.segs, schon auf Bereich und Stillstände zugeschnitten); Ereignisse zählen wie im Reihenvergleich zur
+// Besetzung auf dem Feld zu ihrer Zeit, Ketten zur Besetzung bei Kettenbeginn.
+function computeBesetzungen(st) {
+  const fl = factorLookup();
+  const segs = st.segs.filter(s => s.draussen && GRUPPEN_LINES.includes(s.line));
+  if (!segs.length) return [];
+  const R = {};
+  const key = (line, d) => line + '|' + d;
+  const get = (line, d) => R[key(line, d)] || (R[key(line, d)] = { line, draussen: d, eiszeit: 0, spielzeit: 0, einsaetze: 0,
+    cf: 0, ca: 0, tore: 0, gegentore: 0, paesse: 0, fehlpaesse: 0, ev: { cf: [], ca: [], tore: [], gegentore: [], wechsel: [] }, spans: [] });
+  for (const s of segs) {
+    const o = get(s.line, s.draussen);
+    o.eiszeit += s.t1 - s.t0;
+    o.spielzeit += (s.t1 - s.t0) * fl.of(s.periode);
+    o.spans.push([s.t0, s.t1]);
+  }
+  const segAt = t => {
+    if (!inR(st.range, t)) return null;
+    const lu = lineupAt(t);
+    return lu.draussen && GRUPPEN_LINES.includes(lu.line) ? { line: lu.line, draussen: lu.draussen } : null;
+  };
+  for (const ev of events) {
+    if (ev.typ === 'wechsel' && ev.draussen && GRUPPEN_LINES.includes(ev.reihe) && inR(st.range, ev.time)) {
+      const o = get(ev.reihe, ev.draussen); o.einsaetze++; o.ev.wechsel.push({ ev });
+    }
+  }
+  for (const x of ownShots()) { const s = segAt(x.time); if (s) { const o = get(s.line, s.draussen); o.cf++; o.ev.cf.push({ x }); } }
+  for (const x of oppAttempts()) { const s = segAt(x.time); if (s) { const o = get(s.line, s.draussen); o.ca++; o.ev.ca.push({ x }); } }
+  for (const ev of events) {
+    if ((ev.typ !== 'tor' && ev.typ !== 'gegentor') || ev.penalty) continue;
+    const s = segAt(ev.time);
+    if (s) { const o = get(s.line, s.draussen); o[ev.typ === 'tor' ? 'tore' : 'gegentore']++; o.ev[ev.typ === 'tor' ? 'tore' : 'gegentore'].push({ ev }); }
+  }
+  for (const c of events) {
+    if (c.typ !== 'ballbesitz' || !c.kette.length) continue;
+    const s = segAt(c.tStart);
+    if (!s) continue;
+    const o = get(s.line, s.draussen);
+    o.paesse += c.kette.length - 1;
+    if (c.ende === 'fehlpass') o.fehlpaesse++;
+  }
+  return Object.values(R).sort((a, b) => a.line.localeCompare(b.line) || b.eiszeit - a.eiszeit);
+}
+
+const BESETZUNG_COLS = [
+  { head: 'Gruppe', key: 'gruppe', text: true },
+  { head: 'ohne', key: 'ohne', text: true, title: 'wer in der Rotation draußen saß' },
+  { head: () => feat('spielzeitGeschaetzt') ? 'Eiszeit (Video)' : 'Eiszeit', key: 'eiszeit', time: true },
+  { head: 'Einsätze', key: 'einsaetze' },
+  { head: 'CF', key: 'cf', title: 'eigene Schussversuche (inkl. Tore)' },
+  { head: 'CA', key: 'ca', title: 'Gegnerschüsse inkl. Gegentore' },
+  { head: 'CF %', key: 'cfPct', pct: true, fn: r => pctOf(r.cf, r.ca), n: r => r.cf + r.ca },
+  { head: 'Tore', key: 'tore' },
+  { head: 'Gegentore', key: 'gegentore' },
+  { head: 'Pass %', key: 'passQ', pct: true, fn: r => r.paesse + r.fehlpaesse ? r.paesse / (r.paesse + r.fehlpaesse) : null, n: r => r.paesse + r.fehlpaesse,
+    title: 'angekommene Pässe ÷ (Pässe + Fehlpässe) in Ketten, die in dieser Besetzung beginnen' },
+];
+
+function renderBesetzungen(st) {
+  const rows = computeBesetzungen(st).map(o => ({ ...o, gruppe: lineLabel(o.line), ohne: pl(o.draussen) }));
+  if (!rows.length) return null;
+  const clip = (r, c) => {
+    switch (c.key) {
+      case 'eiszeit': return r.spans.map(sp => ({ span: sp, label: `${r.gruppe} ohne ${nr(r.draussen)}` }));
+      case 'einsaetze': return r.ev.wechsel;
+      case 'cf': return r.ev.cf;
+      case 'ca': return r.ev.ca;
+      case 'tore': return r.ev.tore;
+      case 'gegentore': return r.ev.gegentore;
+      default: return [];
+    }
+  };
+  return h('div', null,
+    h('p', { class: 'hint', style: 'margin:0 0 6px' }, 'Welche 5er-Kombination der 6er-Gruppe am besten funktioniert: eine Zeile je Spieler, der draußen saß. ' +
+      'Schüsse, Tore und Gegentore zählen zur Besetzung zu ihrer Zeit, Pässe zur Besetzung bei Kettenbeginn.'),
+    h('div', { class: 'tableWrap' }, statsTable(BESETZUNG_COLS, rows, { clip })));
 }
 
 function renderLineTable(st) {
