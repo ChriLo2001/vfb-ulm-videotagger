@@ -408,8 +408,10 @@
   #oppTools .hint { align-self: center; }
 
   /* ----- Auswertung ----- */
-  #statsView { overflow: auto; display: grid; gap: 12px; align-content: start; }
-  #statsView > .panel { overflow: visible; min-width: 0; }
+  #statsView, #saisonView { overflow: auto; display: grid; gap: 12px; align-content: start; }
+  #statsView > .panel, #saisonView > .panel { overflow: visible; min-width: 0; }
+  .saisonListe td { padding: 2px 10px 2px 0; font-size: 13px; }
+  .saisonTrends { display: flex; flex-wrap: wrap; gap: 10px; }
   .statsBar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .tableWrap { overflow: auto; }
   table.stats { border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -605,6 +607,7 @@
     <button data-view="setup">Setup</button>
     <button data-view="erfassung">Erfassung</button>
     <button data-view="auswertung">Auswertung</button>
+    <button data-view="saison" id="tabSaison" hidden>Saison β</button>
   </nav>
   <button id="btnFile">Video wählen …</button>
   <input type="file" id="fileInput" accept="video/mp4,video/*" hidden>
@@ -728,6 +731,7 @@
 
 <!-- Auswertung: wird per JS aufgebaut -->
 <main id="statsView" class="view" hidden></main>
+<main id="saisonView" class="view" hidden></main>
 
 <!-- Ein-Bildschirm-Modus: Video im Hauptfenster (liegt außerhalb der Reiter, Lage per JS/CSS) -->
 <div id="player">
@@ -972,6 +976,7 @@ const FEATURES = {
   duoMatrix:            'experiment', // Raster aller Feldspieler-Paare: CF % / Plus/Minus / gemeinsame Zeit / Pässe
   torwartAnsicht:       'experiment', // Unterreiter „Torwart“: Karte, Fangquote je Zone/Schussart, Paradenarten, Gegentore
   steckbrief:           'experiment', // Spieler-Steckbrief (Klick auf den Namen), Druck/PDF eine A4-Seite je Spieler
+  saison:               'experiment', // Hauptreiter „Saison β“: mehrere JSON-Sicherungen, Saisontabellen, Trends, Saison-Excel
 };
 
 // Spielfeld je Spielmodus in Metern (Regeln Floorball Deutschland/IFF). Länge und Breite sind pro Spiel
@@ -1101,6 +1106,7 @@ function loadSession() {
 }
 
 function saveSession() {
+  if (fremdesSpiel) return;
   // Position nur speichern, wenn das Video geladen ist; sonst würde nach einem
   // Neuladen die gespeicherte Position mit 0 überschrieben.
   if (state.file) session.lastTime = getTime();
@@ -1248,6 +1254,8 @@ function migrateEvents(list, legacy) {
 const emptyChain = () => ({ start: null, startVorauswahl: false, kette: [], tStart: null, shotPending: false, tEnde: null });
 
 let game, events, chain = emptyChain();
+// Saison (Experiment): solange ein fremdes Spiel per mitSpiel() eingesetzt ist, wird nichts gespeichert und nichts gerendert
+let fremdesSpiel = false;
 (function loadGame() {
   try {
     const raw = JSON.parse(localStorage.getItem(GAME_KEY));
@@ -1266,6 +1274,7 @@ let game, events, chain = emptyChain();
 
 // markDirty: false, wenn der Stand gerade gesichert bzw. aus einer Sicherung geladen wurde
 function persist(markDirty = true) {
+  if (fremdesSpiel) return; // Saison: fremdes Spiel nie als aktuelles Spiel speichern
   if (markDirty && !game.sicherung.offenSeit) game.sicherung.offenSeit = Date.now();
   try {
     localStorage.setItem(GAME_KEY, JSON.stringify({ version: 1, game, events, kette: chain }));
@@ -1279,6 +1288,7 @@ function loadTemplates() {
 }
 
 function storeTemplates(t) {
+  if (fremdesSpiel) return;
   try { localStorage.setItem(TPL_KEY, JSON.stringify(t)); } catch (e) {
     notice('Vorlage konnte nicht gespeichert werden.', 'warn');
   }
@@ -1398,6 +1408,7 @@ function undo() {
 }
 
 function changed() {
+  if (fremdesSpiel) return;
   persist();
   renderEvents();
   refreshLive(true);
@@ -3866,6 +3877,8 @@ function setBetriebsmodus(m) {
 function renderModeSegs() {
   for (const b of document.querySelectorAll('#modusSeg button')) b.classList.toggle('active', b.dataset.modus === modus());
   $('expBadge').hidden = modus() !== 'experiment';
+  $('tabSaison').hidden = !feat('saison');
+  if (!feat('saison') && session.view === 'saison') setView('auswertung');
   $('btnMark').hidden = !feat('markierungen');
   for (const b of document.querySelectorAll('#anzeigeSeg button')) b.classList.toggle('active', b.dataset.anzeige === anzeige());
   $('btnEvDrawer').textContent = document.body.classList.contains('evOpen') ? 'Liste ◂' : 'Liste ▸';
@@ -5036,6 +5049,7 @@ function setDurchgang(n) {
 
 let liveSig = '';
 function refreshLive(force) {
+  if (fremdesSpiel) return;
   const t = getTime();
   const lu = lineupAt(t);
   const d = drittelAt(t);
@@ -8437,10 +8451,11 @@ function duoMatrixDaten(st) {
   return { rows, D, key, hs };
 }
 
-function zeichneDuoMatrix(canvas, opts, { st, mass = 'cf' }) {
+// daten: vorberechnet (Saison: { rows, D, key, hs }, ohne Szenen), sonst aus st
+function zeichneDuoMatrix(canvas, opts, { st, mass = 'cf', daten }) {
   const S = GRAFIK_STIL[opts.stil || 'dunkel'], w = opts.breite;
-  if (!st.kz || !st.kz.duos) return zeichneNichtErfasst(canvas, opts, 'Duos nur mit erweiterten Kennzahlen');
-  const { rows, D, key, hs } = duoMatrixDaten(st);
+  if (!daten && (!st.kz || !st.kz.duos)) return zeichneNichtErfasst(canvas, opts, 'Duos nur mit erweiterten Kennzahlen');
+  const { rows, D, key, hs } = daten || duoMatrixDaten(st);
   if (rows.length < 2) return zeichneNichtErfasst(canvas, opts, 'zu wenige Feldspieler in dieser Auswahl');
   const n = rows.length, labelW = 150, headH = 92, cell = Math.max(22, Math.min(46, Math.floor((w - labelW - 20) / n)));
   const hgt = headH + n * cell + 34;
@@ -8482,7 +8497,7 @@ function zeichneDuoMatrix(canvas, opts, { st, mass = 'cf' }) {
     ctx.fillStyle = f || S.band; ctx.fillRect(cx + 1, cy + 1, cell - 2, cell - 2);
     ctx.fillStyle = S.text; ctx.font = GRAFIK_FONT(cell < 30 ? 9 : 11, true); ctx.fillText(text(v), cx + cell / 2, cy + cell / 2 + 0.5);
     const a = rows[i].p, b = rows[j].p;
-    const items = mass === 'cf' ? v.d.zus.ereignisse.map(x => ({ x })) : mass === 'pm' ? v.tore
+    const items = !st ? [] : mass === 'cf' ? v.d.zus.ereignisse.map(x => ({ x })) : mass === 'pm' ? v.tore
       : mass === 'zeit' ? segSpans(st, s => sitOf(s.line) === hs && s.ids.includes(a.id) && s.ids.includes(b.id), 'gemeinsam auf dem Feld')
       : passChainItems(st.range, (x, y) => (x === a.id && y === b.id) || (x === b.id && y === a.id));
     hits.push({ x0: cx, y0: cy, x1: cx + cell, y1: cy + cell,
@@ -8749,6 +8764,582 @@ function druckeSteckbriefe(ids, range, st) {
   const fertig = () => { document.body.classList.remove('druckModus'); bereich.remove(); window.removeEventListener('afterprint', fertig); };
   window.addEventListener('afterprint', fertig);
   setTimeout(() => window.print(), 50);
+}
+
+// ======================================================================
+// Teil 7: Saisonansicht (Schalter saison, Experiment). Mehrere JSON-Sicherungen; jedes Spiel wird mit genau derselben
+// Logik wie die Einzelauswertung berechnet (mitSpiel setzt game/events vorübergehend auf das Saisonspiel).
+// Speicher: Spieldaten in IndexedDB (groß), Liste und Spielerzuordnung in localStorage (klein). Das aktuelle Spiel
+// bleibt unberührt: während mitSpiel ist jedes Speichern und Rendern gesperrt (fremdesSpiel), Wiederherstellen in finally.
+// ======================================================================
+const SAISON_KEY = 'vfbTagger.saison.v1';
+const SAISON_DB = 'vfbTagger.saison';
+const SAISON_FORMAT = 'vfb-ulm-videotagger-saison';
+const saison = { spiele: [], zuordnung: {}, geladen: false, laedt: false, cache: null, speicherFehler: null };
+const saisonUI = { modus: 'GF', trend: 'passQ', trendArt: 'spieler', karte: 'alle', duo: 'cf' };
+
+// Fremdes Spiel einsetzen, fn synchron ausführen, aktuelles Spiel in jedem Fall zurück (auch bei Fehler).
+function mitSpiel(prep, fn) {
+  if (fremdesSpiel) throw new Error('mitSpiel ist nicht verschachtelbar');
+  const alt = { game, events, chain, dauer: state.duration, sicht: einheitSicht };
+  fremdesSpiel = true;
+  try {
+    game = prep.game; events = prep.events; chain = emptyChain();
+    state.duration = 0; // Videoende des Saisonspiels aus seinen Ereignissen
+    einheitSicht = null;
+    return fn();
+  } finally {
+    game = alt.game; events = alt.events; chain = alt.chain; state.duration = alt.dauer; einheitSicht = alt.sicht;
+    fremdesSpiel = false;
+  }
+}
+// Sicherung → vorbereitetes Spiel (eigene Kopie, normalisiert wie beim Laden)
+function saisonPrep(roh) {
+  const g = clone(roh.game);
+  const legacy = isLegacy(g);
+  return { game: normalizeGame(g), events: migrateEvents(clone(roh.events).sort((a, b) => a.time - b.time), legacy) };
+}
+
+// ---------- Speicher ----------
+function saisonDbOeffnen() {
+  return new Promise((res, rej) => {
+    let r;
+    try { r = indexedDB.open(SAISON_DB, 1); } catch (e) { rej(e); return; }
+    r.onupgradeneeded = () => r.result.createObjectStore('spiele', { keyPath: 'id' });
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error || new Error('IndexedDB nicht verfügbar'));
+    r.onblocked = () => rej(new Error('IndexedDB blockiert'));
+  });
+}
+async function saisonDb(modus, f) {
+  const db = await saisonDbOeffnen();
+  return new Promise((res, rej) => {
+    let tx, req;
+    try { tx = db.transaction('spiele', modus); req = f(tx.objectStore('spiele')); } catch (e) { db.close(); rej(e); return; }
+    tx.oncomplete = () => { db.close(); res(req && 'result' in req ? req.result : undefined); };
+    tx.onerror = tx.onabort = () => { db.close(); rej(tx.error || new Error('Speichern abgebrochen')); };
+  });
+}
+const speicherText = e => /quota/i.test((e && (e.name + ' ' + e.message)) || '') ? 'Der Speicher des Browsers ist voll'
+  : 'Speichern im Browser ist nicht möglich (z. B. privater Modus)';
+function saisonListeSpeichern() {
+  try {
+    localStorage.setItem(SAISON_KEY, JSON.stringify({ spiele: saison.spiele.map(s => ({ id: s.id, datei: s.datei })), zuordnung: saison.zuordnung }));
+    return true;
+  } catch (e) {
+    saison.speicherFehler = speicherText(e);
+    notice(`Saison: ${saison.speicherFehler} – die Liste gilt nur bis zum Neuladen. Bitte „Saison exportieren“.`, 'warn', true);
+    return false;
+  }
+}
+async function saisonLaden() {
+  if (saison.geladen || saison.laedt) return;
+  saison.laedt = true;
+  let liste = { spiele: [], zuordnung: {} };
+  try { liste = JSON.parse(localStorage.getItem(SAISON_KEY)) || liste; } catch (e) { /* leer oder defekt */ }
+  saison.zuordnung = liste.zuordnung || {};
+  try {
+    const alle = await saisonDb('readonly', s => s.getAll());
+    const byId = Object.fromEntries((alle || []).map(x => [x.id, x]));
+    saison.spiele = [];
+    for (const x of liste.spiele || []) {
+      if (!byId[x.id]) continue;
+      try { saison.spiele.push(saisonEintrag(byId[x.id].daten, x.datei)); } catch (e) { /* defekt: übersprungen, Hinweis unten */ }
+    }
+    const fehlen = (liste.spiele || []).length - saison.spiele.length;
+    if (fehlen) notice(`Saison: ${fehlen} Spiel(e) aus der Liste fehlen im Browser-Speicher oder sind defekt – bitte erneut hinzufügen.`, 'warn', true);
+  } catch (e) {
+    saison.speicherFehler = speicherText(e);
+  }
+  saison.geladen = true; saison.laedt = false; saison.cache = null;
+  if (session.view === 'saison') renderSaison();
+}
+function saisonEintrag(daten, datei) {
+  if (!daten || !daten.game || !daten.game.id || !Array.isArray(daten.events)) throw new Error('Spiel-ID oder Ereignisse fehlen');
+  return { id: daten.game.id, datei, roh: daten, prep: saisonPrep(daten) };
+}
+async function saisonSpieleHinzufuegen(liste) { // [{ datei, daten }]
+  const neu = [];
+  for (const { datei, daten } of liste) {
+    let e;
+    try { e = saisonEintrag(daten, datei); } catch (err) { notice(`„${datei}“: Sicherung nicht lesbar (${err.message}) – übersprungen.`, 'warn', true); continue; }
+    const i = saison.spiele.findIndex(s => s.id === e.id);
+    if (i >= 0) saison.spiele[i] = e; else saison.spiele.push(e);
+    neu.push(e);
+  }
+  saison.cache = null;
+  if (neu.length) {
+    try {
+      await saisonDb('readwrite', s => { for (const e of neu) s.put({ id: e.id, daten: e.roh }); });
+      saison.speicherFehler = null;
+    } catch (err) {
+      saison.speicherFehler = speicherText(err);
+      notice(`Saison: ${saison.speicherFehler}. Die Spiele bleiben nur bis zum Neuladen geladen – bitte „Saison exportieren“.`, 'warn', true);
+    }
+    saisonListeSpeichern();
+  }
+  renderSaison();
+}
+async function saisonSpielEntfernen(id) {
+  saison.spiele = saison.spiele.filter(s => s.id !== id);
+  saison.cache = null;
+  try { await saisonDb('readwrite', s => s.delete(id)); } catch (e) { saison.speicherFehler = speicherText(e); }
+  saisonListeSpeichern();
+  renderSaison();
+}
+async function saisonDateienLesen(files) {
+  const out = [];
+  for (const f of files) {
+    let d;
+    try { d = JSON.parse(await f.text()); } catch (e) { notice(`„${f.name}“ ist kein gültiges JSON – übersprungen.`, 'warn', true); continue; }
+    if (d && d.format === SAISON_FORMAT && Array.isArray(d.spiele)) { // Saison-Export
+      Object.assign(saison.zuordnung, d.zuordnung || {});
+      for (const s of d.spiele) out.push({ datei: (s && s.datei) || f.name, daten: s && s.daten });
+      continue;
+    }
+    if (!d || d.format !== BACKUP_FORMAT || !d.game || !Array.isArray(d.events)) { notice(`„${f.name}“ ist keine Sicherung des Video-Taggers – übersprungen.`, 'warn', true); continue; }
+    out.push({ datei: f.name, daten: { format: d.format, version: d.version, game: d.game, events: d.events } });
+  }
+  await saisonSpieleHinzufuegen(out);
+}
+function saisonExportieren() {
+  const data = { format: SAISON_FORMAT, version: 1, exportiert: new Date().toISOString(),
+    spiele: saison.spiele.map(s => ({ datei: s.datei, daten: s.roh })), zuordnung: saison.zuordnung };
+  downloadText(`VfB_Ulm_Saison_${today()}.json`, JSON.stringify(data), 'application/json');
+}
+function saisonDateiWahl(cb) {
+  const inp = h('input', { type: 'file', accept: '.json,application/json', multiple: true, hidden: true });
+  inp.addEventListener('change', () => { if (inp.files.length) cb([...inp.files]); inp.remove(); });
+  document.body.append(inp);
+  inp.click();
+}
+
+// ---------- Berechnung je Spiel (innerhalb mitSpiel; Ergebnis = reine Daten ohne Verweise ins Spiel) ----------
+const flach = o => Object.fromEntries(Object.entries(o).filter(([, v]) => typeof v !== 'object' || v === null));
+function saisonSpielRechnen(eintrag) {
+  return mitSpiel(eintrag.prep, () => {
+    const altDuo = KZ.DUO_MIN_S;
+    KZ.DUO_MIN_S = 0; // Saison: alle Paare je Spiel; die Mindestzeit gilt für die Saisonsumme
+    let st;
+    try { st = computeStats(mitSituation(null)); } finally { KZ.DUO_MIN_S = altDuo; }
+    const range = st.range, hs = hauptSit(range);
+    const dl = datenlage();
+    const rows = playerRows(st).filter(r => findPlayer(r.id));
+    const proReihe = Object.fromEntries(schichtDaten(st, 'alle').map(r => [r.id, r.proReihe]));
+    const teamZeit = Object.entries(st.lines).filter(([k]) => !zweitSicht(k)).reduce((s, [, l]) => s + (l.spielzeit || 0), 0);
+    const P = Object.values(st.players);
+    const sum = f => P.reduce((s, p) => s + (p[f] || 0), 0);
+    const tc = st.kz ? SITS.reduce((a, s) => ({ cf: a.cf + st.kz.team.corsi[s].cf, ca: a.ca + st.kz.team.corsi[s].ca }), { cf: 0, ca: 0 }) : { cf: 0, ca: 0 };
+    const shots = annotateShots(shotList()).filter(s => inR(range, s.time)).map(s => ({
+      team: s.team, erg: s.erg, geo: s.geo && s.geo.xm != null ? { xm: s.geo.xm, ym: s.geo.ym, zone: s.geo.zone } : null,
+      schuetze: s.schuetze || null, line: s.line, lineV: s.lineV || null, lineA: s.lineA || null,
+      feld: s.team === 'gegner' ? (lineupAt(s.time).slots || []).map(x => x.id).filter(Boolean) : [] }));
+    const auf = (e, id) => (e.aufDemFeld || []).includes(id);
+    const duos = st.kz && st.kz.duos ? st.kz.duos.map(d => ({ a: d.a, b: d.b, zeit: d.zeit, cf: d.zus.cf, ca: d.zus.ca, paesse: d.paesse || 0,
+      pm: goalsWhere(range, e => !e.penalty && auf(e, d.a) && auf(e, d.b)).reduce((s, t) => s + (t.ev.typ === 'tor' ? 1 : -1), 0) })) : [];
+    const keys = [...UNIT_KEYS, ...LINES.map(l => l.key)].filter(k => st.lines[k]);
+    return {
+      id: game.id, datum: game.datum || '', gegner: game.gegner || '', modus: game.modus || 'GF',
+      modell: blockModell() ? 'bloecke' : 'reihen',
+      einheitenSig: blockModell() ? UNIT_KEYS.filter(k => st.lines[k]).map(k => k + '=' + lineLabel(k)).join('|') : '',
+      dl, hs, kader: game.kader.map(p => ({ id: p.id, nummer: p.nummer, name: p.name, position: p.position })),
+      tore: events.filter(e => e.typ === 'tor' && inR(range, e.time)).length, gegentore: events.filter(e => e.typ === 'gegentor' && inR(range, e.time)).length,
+      schuesseF: shots.filter(s => s.team === 'ulm').length, schuesseA: shots.filter(s => s.team === 'gegner').length,
+      cfTeam: pctOf(tc.cf, tc.ca), cfN: tc.cf + tc.ca,
+      paesse: sum('paesse'), fehlpaesse: sum('fehlpaesse'),
+      passQ: dl.d2 ? pctOf(sum('paesse'), sum('fehlpaesse')) : null, passN: sum('paesse') + sum('fehlpaesse'),
+      bbAnteil: dl.d2 && teamZeit && st.kz ? st.kz.team.bbGesch / teamZeit : null,
+      spieler: rows.map(r => ({ ...flach(r), proReihe: proReihe[r.id] || {} })),
+      linien: keys.map(k => ({ ...flach(st.lines[k]), key: k, label: lineLabel(k) })),
+      shots, duos,
+    };
+  });
+}
+
+// ---------- Spielerzuordnung über Spiele ----------
+// 1. gleiche Kader-ID (Kader aus Vorlage), 2. gleiche Rückennummer und gleicher Name, 3. sonst eigener Spieler.
+// Zur Prüfung angeboten: gleiche Nummer mit anderem Namen, gleicher Name mit anderer Nummer.
+// Manuelle Zuordnung saison.zuordnung['<Spiel-ID>:<Spieler-ID>'] = Schlüssel eines Saisonspielers oder 'neu'.
+const normName = s => (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+function saisonSpielerZuordnen(ergebnisse) {
+  const kanon = [], byKey = {}, unklar = [], map = {};
+  for (const R of ergebnisse) for (const p of R.kader) {
+    const zk = R.id + ':' + p.id, manuell = saison.zuordnung[zk];
+    const nm = normName(p.name), nu = String(p.nummer || '');
+    let k = manuell && manuell !== 'neu' ? byKey[manuell] : null;
+    if (!k && manuell !== 'neu') k = kanon.find(x => x.ids.has(p.id)) || (nu && nm ? kanon.find(x => x.nummer === nu && x.nameN === nm) : null);
+    if (!k) {
+      const tw = p.position === 'TW';
+      const kandidaten = kanon.filter(x => (x.position === 'TW') === tw && ((nu && x.nummer === nu) || (nm && x.nameN === nm)));
+      if (kandidaten.length) unklar.push({ zk, spiel: R, p, kandidaten, gewaehlt: manuell || '' });
+      k = { key: 'id:' + p.id, nummer: nu, name: p.name || '', nameN: nm, position: p.position, ids: new Set() };
+      kanon.push(k); byKey[k.key] = k;
+    } else if (manuell && manuell !== 'neu') unklar.push({ zk, spiel: R, p, kandidaten: [k], gewaehlt: manuell });
+    k.ids.add(p.id);
+    map[zk] = k.key;
+  }
+  return { kanon, byKey, map, unklar };
+}
+
+// ---------- Aggregation ----------
+const SAISON_D2 = ['paesse', 'fehlpaesse', 'ballgewinne', 'loseBaelle', 'rueckeroberungen', 'ballverluste', 'ballbilanz', 'schuesse', 's_tor', 's_gehalten', 'kontakte'];
+const saisonZeit = r => (feat('spielzeitGeschaetzt') ? r.spielzeit : r.eiszeit) || 0; // Basis für „/10“ wie in der Einzelauswertung
+function saisonBerechnen() {
+  const modusSpiele = saison.spiele.filter(s => (s.prep.game.modus || 'GF') === saisonUI.modus);
+  const cacheKey = [saisonUI.modus, situation, modus(), modusSpiele.map(s => s.id).join(','), JSON.stringify(saison.zuordnung)].join('|');
+  if (saison.cache && saison.cache.key === cacheKey) return saison.cache;
+  const ergebnisse = [], fehler = [];
+  for (const s of modusSpiele) {
+    try { ergebnisse.push({ ...saisonSpielRechnen(s), datei: s.datei }); } catch (e) { fehler.push({ datei: s.datei, text: e.message || String(e) }); }
+  }
+  ergebnisse.sort((a, b) => a.datum.localeCompare(b.datum));
+  const Z = saisonSpielerZuordnen(ergebnisse);
+  // Spieler: über alle Spiele, unabhängig vom Reihenmodell
+  const S = {};
+  for (const R of ergebnisse) for (const r of R.spieler) {
+    if (!(r.eiszeit > 0)) continue;
+    const key = Z.map[R.id + ':' + r.id]; if (!key) continue;
+    const k = Z.byKey[key];
+    const o = S[key] || (S[key] = { key, id: key, nummer: k.nummer, name: k.name || '(ohne Name)', group: r.group, spiele: 0, spieleD2: 0, spieleErg: 0,
+      eiszeit: 0, spielzeit: 0, einsaetze: 0, plusMinus: 0, bullyG: 0, bullyV: 0, pausen: 0, cf: 0, ca: 0, zeitD2: 0, zeitErg: 0, blocks: 0,
+      proReihe: {}, proSpiel: [], ...Object.fromEntries(SAISON_D2.map(f => [f, 0])) });
+    o.spiele++;
+    for (const f of ['eiszeit', 'spielzeit', 'einsaetze', 'plusMinus', 'bullyG', 'bullyV', 'pausen']) o[f] += r[f] || 0;
+    if (r.cf != null) { o.cf += r.cf; o.ca += r.ca || 0; }
+    for (const [lk, z] of Object.entries(r.proReihe || {})) o.proReihe[lk] = (o.proReihe[lk] || 0) + z;
+    if (R.dl.d2) { o.spieleD2++; o.zeitD2 += saisonZeit(r); for (const f of SAISON_D2) o[f] += r[f] || 0; }
+    if (R.dl.gegnerErgebnisse) { o.spieleErg++; o.zeitErg += saisonZeit(r); o.blocks += r.blocks || 0; }
+    o.proSpiel.push({ R, r });
+  }
+  const spieler = Object.values(S).map(o => {
+    const d2 = o.spieleD2 > 0, erg = o.spieleErg > 0, tw = o.group === 'TW';
+    return { ...o, proEinsatz: o.einsaetze ? o.eiszeit / o.einsaetze : null, bullyQ: pctOf(o.bullyG, o.bullyV),
+      cf: tw ? null : o.cf, ca: tw ? null : o.ca, cfPct: tw ? null : pctOf(o.cf, o.ca),
+      ...Object.fromEntries(SAISON_D2.map(f => [f, d2 ? o[f] : null])),
+      passQ: d2 ? pctOf(o.paesse, o.fehlpaesse) : null, ballbilanz10: d2 ? per10(o.ballbilanz, o.zeitD2) : null,
+      schuesse10: d2 ? per10(o.schuesse, o.zeitD2) : null, blocks: erg ? o.blocks : null, blocks10: erg ? per10(o.blocks, o.zeitErg) : null,
+      haupt: Object.entries(o.proReihe).sort((a, b) => b[1] - a[1]).map(x => x[0])[0] || '_' };
+  }).sort((a, b) => ((a.group === 'TW') - (b.group === 'TW')) || byNumber(a, b));
+  // Reihen: nur über Spiele mit gleichem Reihenmodell und gleichen Einheitennamen, sonst je Spiel
+  const sigs = [...new Set(ergebnisse.map(R => R.modell + '#' + R.einheitenSig))];
+  const linienGleich = sigs.length <= 1;
+  const L = {};
+  for (const R of ergebnisse) for (const l of R.linien) {
+    const key = linienGleich ? l.key : R.id + '|' + l.key;
+    const o = L[key] || (L[key] = { key, lineKey: l.key, label: linienGleich ? l.label : `${R.datum} ${R.gegner}: ${l.label}`, spiele: 0, eiszeit: 0, spielzeit: 0,
+      tore: 0, gegentore: 0, schuesse: 0, gegnerschuesse: 0, cf: 0, ca: 0, zweit: zweitSicht(l.key) });
+    o.spiele++;
+    for (const f of ['eiszeit', 'spielzeit', 'tore', 'gegentore', 'schuesse', 'gegnerschuesse', 'cf', 'ca']) o[f] += l[f] || 0;
+  }
+  const linien = Object.values(L).map(o => ({ ...o, cfPct: pctOf(o.cf, o.ca) }));
+  return (saison.cache = { key: cacheKey, ergebnisse, fehler, Z, spieler, linien, linienGleich });
+}
+
+// ---------- Tabellen ----------
+const SAISON_SPIELER_COLS = A => [
+  { head: 'Nr', key: 'nummer', text: true }, { head: 'Name', key: 'name', text: true },
+  { head: 'Spiele', key: 'spiele', title: 'Spiele mit Eiszeit' },
+  { head: 'Eiszeit', key: 'eiszeit', time: true }, { head: 'Einsätze', key: 'einsaetze' }, { head: 'Ø Einsatz', key: 'proEinsatz', time: true },
+  { head: '+/−', key: 'plusMinus', signed: true },
+  { head: 'Bully %', key: 'bullyQ', pct: true, n: r => r.bullyG + r.bullyV },
+  { head: sitHead('CF'), key: 'cf' }, { head: sitHead('CA'), key: 'ca' }, { head: sitHead('CF %'), key: 'cfPct', pct: true, n: r => (r.cf || 0) + (r.ca || 0) },
+  { head: 'Spiele mit Durchgang 2', key: 'spieleD2', title: 'Spiele, in denen Ballbesitzketten erfasst sind (Grundlage der folgenden Spalten)' },
+  { head: 'Pässe', key: 'paesse', title: `nur Spiele mit Durchgang 2 (${A.d2})` }, { head: 'Pass %', key: 'passQ', pct: true, n: r => (r.paesse || 0) + (r.fehlpaesse || 0) },
+  { head: 'Ballgewinne', key: 'ballgewinne', title: `nur Spiele mit Durchgang 2 (${A.d2})` },
+  { head: 'Rück-eroberungen', key: 'rueckeroberungen', title: `nur Spiele mit Durchgang 2 (${A.d2})` },
+  { head: 'Ballbilanz', key: 'ballbilanz', signed: true, title: `nur Spiele mit Durchgang 2 (${A.d2})` },
+  { head: 'Ballbilanz /10', key: 'ballbilanz10', dec1: true, title: 'pro 10 min der Zeit in Spielen mit Durchgang 2' },
+  { head: 'Schüsse', key: 'schuesse', title: `nur Spiele mit Durchgang 2 (${A.d2})` },
+  { head: 'Schüsse /10', key: 'schuesse10', dec1: true, title: 'pro 10 min der Zeit in Spielen mit Durchgang 2' },
+  { head: 'Tore', key: 's_tor', title: `als Schütze, nur Spiele mit Durchgang 2 (${A.d2})` },
+  { head: 'Blocks', key: 'blocks', title: `nur Spiele mit Ergebnis der Gegnerschüsse (${A.erg})` },
+  { head: 'Blocks /10', key: 'blocks10', dec1: true, title: 'pro 10 min der Zeit in Spielen mit Ergebnis der Gegnerschüsse' },
+];
+const SAISON_LINIEN_COLS = [
+  { head: 'Reihe / Einheit', key: 'label', text: true }, { head: 'Spiele', key: 'spiele' }, { head: 'Eiszeit', key: 'eiszeit', time: true },
+  { head: 'Tore', key: 'tore' }, { head: 'Gegentore', key: 'gegentore' }, { head: 'Schüsse', key: 'schuesse' }, { head: 'Gegnerschüsse', key: 'gegnerschuesse' },
+  { head: sitHead('CF'), key: 'cf' }, { head: sitHead('CA'), key: 'ca' }, { head: sitHead('CF %'), key: 'cfPct', pct: true, n: r => r.cf + r.ca },
+  { head: 'Schüsse /10', key: 's10', dec1: true, fn: r => per10(r.schuesse, saisonZeit(r)) },
+  { head: 'Gegnerschüsse /10', key: 'g10', dec1: true, fn: r => per10(r.gegnerschuesse, saisonZeit(r)) },
+];
+const SAISON_SPIEL_COLS = [
+  { head: 'Datum', key: 'datum', text: true }, { head: 'Gegner', key: 'gegner', text: true }, { head: 'Ergebnis', key: 'ergebnis', text: true },
+  { head: 'Schüsse', key: 'schuesseText', text: true, title: 'eigene : Gegner (Schussversuche)' },
+  { head: sitHead('CF %'), key: 'cfTeam', pct: true, n: r => r.cfN, title: 'Team, alle Situationen (mit Situationsfilter: nur diese)' },
+  { head: 'Pass %', key: 'passQ', pct: true, n: r => r.passN }, { head: 'Ballbesitz', key: 'bbAnteil', pct: true, title: 'Anteil an Netto-Videozeit; nur mit Durchgang 2' },
+  { head: 'Daten', key: 'daten', text: true, title: 'D2 = Ballbesitzketten, Erg. = Ergebnis der Gegnerschüsse, Ort = Schussorte' },
+];
+const spielZeile = R => ({ ...R, ergebnis: `${R.tore}:${R.gegentore}`, schuesseText: `${R.schuesseF}:${R.schuesseA}`,
+  daten: [R.dl.d2 ? 'D2' : null, R.dl.gegnerErgebnisse ? 'Erg.' : null, R.dl.orte ? 'Ort' : null].filter(Boolean).join(' · ') || 'nur Durchgang 1' });
+
+// Trends: [key, Titel, Wert je Spielerzeile, n, benötigte Datenlage, Format]
+const SAISON_TRENDS = [
+  ['passQ', 'Pass %', r => pctOf(r.paesse, r.fehlpaesse), r => r.paesse + r.fehlpaesse, 'd2', v => Math.round(v * 100) + ' %'],
+  ['ballbilanz10', 'Ballbilanz /10', r => per10(r.ballbilanz, saisonZeit(r)), null, 'd2', v => v.toFixed(1)],
+  ['cfPct', 'CF %', r => pctOf(r.cf, r.ca), r => (r.cf || 0) + (r.ca || 0), null, v => Math.round(v * 100) + ' %'],
+  ['schuesse10', 'Schüsse /10', r => per10(r.schuesse, saisonZeit(r)), null, 'd2', v => v.toFixed(1)],
+  ['plusMinus', 'Plus/Minus', r => r.plusMinus, null, null, v => (v > 0 ? '+' : '') + v],
+  ['eiszeit', 'Eiszeit', r => r.eiszeit, null, null, v => fmtTime(v)],
+];
+const LINIEN_TRENDS = new Set(['cfPct', 'schuesse10', 'plusMinus', 'eiszeit']);
+
+// Kleines Liniendiagramm über die Spiele (gleiche Zeichenschicht); Punkte grau bei n < 5
+function zeichneTrend(canvas, opts, { titel, punkte, fmt }) {
+  const S = GRAFIK_STIL[opts.stil || 'dunkel'], w = opts.breite, hgt = 100, pad = { l: 10, r: 10, t: 24, b: 18 };
+  const ctx = prepCanvas(canvas, w, hgt, opts.scale);
+  if (S.bg) { ctx.fillStyle = S.bg; ctx.fillRect(0, 0, w, hgt); }
+  ctx.fillStyle = S.text; ctx.font = GRAFIK_FONT(11, true); ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(titel, pad.l, 10);
+  const werte = punkte.filter(p => p.v != null);
+  if (!werte.length) { ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(10); ctx.fillText('nicht erfasst', pad.l, hgt / 2); return []; }
+  let lo = Math.min(...werte.map(p => p.v)), hi = Math.max(...werte.map(p => p.v));
+  if (hi - lo < 1e-9) { lo -= 1; hi += 1; }
+  const X = i => pad.l + (punkte.length < 2 ? (w - pad.l - pad.r) / 2 : i / (punkte.length - 1) * (w - pad.l - pad.r));
+  const Y = v => pad.t + (1 - (v - lo) / (hi - lo)) * (hgt - pad.t - pad.b);
+  ctx.strokeStyle = TEAM_FARBE.ulm; ctx.lineWidth = 1.5; ctx.beginPath();
+  let on = false;
+  punkte.forEach((p, i) => { if (p.v == null) { on = false; return; } if (on) ctx.lineTo(X(i), Y(p.v)); else { ctx.moveTo(X(i), Y(p.v)); on = true; } });
+  ctx.stroke();
+  const hits = [];
+  punkte.forEach((p, i) => {
+    if (p.v == null) return;
+    const klein = p.n != null && p.n < KZ.MIN_N;
+    ctx.fillStyle = klein ? S.muted : TEAM_FARBE.ulm;
+    ctx.beginPath(); ctx.arc(X(i), Y(p.v), klein ? 2.5 : 3.5, 0, Math.PI * 2); ctx.fill();
+    hits.push({ x0: X(i) - 6, y0: Y(p.v) - 6, x1: X(i) + 6, y1: Y(p.v) + 6, tip: `${p.label}: ${fmt(p.v)}${p.n != null ? ` (n = ${p.n}${klein ? ', kleine Stichprobe' : ''})` : ''}` });
+  });
+  ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(10); ctx.textAlign = 'right';
+  ctx.fillText(`zuletzt ${fmt(werte[werte.length - 1].v)}`, w - pad.r, 10);
+  ctx.textAlign = 'left'; ctx.fillText(`${werte.length} von ${punkte.length} Spielen`, pad.l, hgt - 8);
+  return hits;
+}
+
+// Saison-Schusskarten: Schüsse mit Ort aus allen Spielen, gezeichnet mit den Feldmaßen des ersten Spiels dieses Spielmodus
+function saisonKarte(sel, titel, stil, scale) {
+  const c = h('canvas', { class: 'karteCanvas' });
+  const erstes = saison.spiele.find(s => (s.prep.game.modus || 'GF') === saisonUI.modus);
+  if (erstes) mitSpiel(erstes.prep, () => drawHalfRink(c, sel.filter(s => s.geo), { breite: 300, stil, scale, titel }));
+  return c;
+}
+function saisonKartenAuswahl(A, f) {
+  const shots = A.ergebnisse.flatMap(R => R.shots.map(s => ({ ...s, R })));
+  const keyOf = (R, id) => A.Z.map[R.id + ':' + id];
+  const sel = f === 'alle' ? shots
+    : f.startsWith('L:') ? shots.filter(s => [s.line, s.lineV, s.lineA].includes(f.slice(2)))
+    : shots.filter(s => s.team === 'ulm' ? keyOf(s.R, s.schuetze) === f : s.feld.some(id => keyOf(s.R, id) === f));
+  return { own: sel.filter(s => s.team === 'ulm'), opp: sel.filter(s => s.team === 'gegner') };
+}
+
+// Saison-Duo-Matrix: Summen je Paar über die Spiele; Mindestzeit auf die Saisonsumme
+function saisonDuoDaten(A) {
+  const key = (a, b) => a < b ? a + '|' + b : b + '|' + a;
+  const D = {};
+  for (const R of A.ergebnisse) for (const d of R.duos) {
+    const a = A.Z.map[R.id + ':' + d.a], b = A.Z.map[R.id + ':' + d.b];
+    if (!a || !b || a === b) continue;
+    const o = D[key(a, b)] || (D[key(a, b)] = { zeit: 0, cf: 0, ca: 0, paesse: 0, pm: 0 });
+    o.zeit += d.zeit; o.cf += d.cf; o.ca += d.ca; o.paesse += d.paesse; o.pm += d.pm;
+  }
+  const out = {};
+  for (const [k, o] of Object.entries(D)) if (o.zeit >= KZ.DUO_MIN_S)
+    out[k] = { d: { zus: { cf: o.cf, ca: o.ca, ereignisse: [] } }, cf: pctOf(o.cf, o.ca), pm: o.pm, tore: [], zeit: o.zeit, paesse: o.paesse };
+  const reihenfolge = k => { const i = [...UNIT_KEYS, ...LINES.map(l => l.key)].indexOf(k); return i < 0 ? 99 : i; };
+  const rows = A.spieler.filter(s => s.group === 'F').map(s => ({ id: s.key, p: { nummer: s.nummer, name: s.name }, haupt: s.haupt }))
+    .sort((x, y) => (A.linienGleich ? reihenfolge(x.haupt) - reihenfolge(y.haupt) : 0) || byNumber(x.p, y.p));
+  return { rows, D: out, key, hs: A.ergebnisse.length ? A.ergebnisse[0].hs : 'gleich' };
+}
+
+// ---------- Ansicht ----------
+function renderSaison() {
+  const root = $('saisonView');
+  if (!root || fremdesSpiel) return;
+  root.textContent = '';
+  if (!feat('saison')) return;
+  if (!saison.geladen) { root.append(panel('Saison β', h('p', { class: 'hint' }, 'Saison wird geladen …'))); saisonLaden(); return; }
+  const modi = [...new Set(saison.spiele.map(s => s.prep.game.modus || 'GF'))];
+  if (modi.length && !modi.includes(saisonUI.modus)) saisonUI.modus = modi[0];
+  const sitSeg = !feat('situationsfilter') ? null : h('div', { class: 'seg', title: 'Situation: wirkt auf die ganze Saisonansicht und den Saison-Export (dieselbe Auswahl wie in der Auswertung).' },
+    ...SITUATIONEN.map(s => h('button', { class: situation === s ? 'active' : null, onclick: () => { situation = s; renderSaison(); } }, s === 'alle' ? 'Alle' : sitLabel(s))));
+  const modusSeg = modi.length < 2 ? null : h('div', { class: 'seg', title: 'Großfeld und Kleinfeld werden nie gemischt.' },
+    ...['GF', 'KF'].map(m => h('button', { class: saisonUI.modus === m ? 'active' : null, onclick: () => { saisonUI.modus = m; renderSaison(); } }, m === 'GF' ? 'Großfeld' : 'Kleinfeld')));
+  const A = saison.spiele.length ? saisonBerechnen() : null;
+  const liste = h('table', { class: 'saisonListe' }, h('tbody', null, saison.spiele.map(s => {
+    const g = s.prep.game, R = A && A.ergebnisse.find(x => x.id === s.id), F = A && A.fehler.find(x => x.datei === s.datei);
+    return h('tr', null, h('td', null, g.datum || '–'), h('td', null, g.gegner || '–'), h('td', null, g.modus || 'GF'),
+      h('td', { class: F ? 'warnText' : 'hint' }, R ? spielZeile(R).daten : F ? 'nicht berechnet (Datei defekt?): ' + F.text : ''), h('td', { class: 'hint' }, s.datei || ''),
+      h('td', null, h('button', { onclick: () => saisonSpielEntfernen(s.id), title: 'Aus der Saison entfernen (die JSON-Datei bleibt unverändert)' }, 'Entfernen')));
+  })));
+  root.append(panel('Saison β', h('div', null,
+    h('div', { class: 'statsBar' },
+      h('button', { class: 'primary', onclick: () => saisonDateiWahl(saisonDateienLesen), title: 'Eine oder mehrere JSON-Sicherungen (oder einen Saison-Export) wählen' }, 'Spiele hinzufügen …'),
+      h('button', { onclick: saisonExportieren, disabled: !saison.spiele.length, title: 'Alle Saisonspiele und die Spielerzuordnung als eine JSON-Datei' }, 'Saison exportieren'),
+      h('button', { onclick: () => saisonDateiWahl(saisonDateienLesen), title: 'Saison-Export (JSON) laden; Spiele mit gleicher Spiel-ID werden ersetzt' }, 'Saison importieren …'),
+      modusSeg, sitSeg, h('span', { class: 'spacer' }),
+      h('button', { onclick: exportSaisonExcel, disabled: !A || !A.ergebnisse.length }, 'Excel exportieren (Saison)')),
+    h('p', { class: 'hint', style: 'margin:8px 0' }, 'Saisondaten liegen nur in diesem Browser – regelmäßig exportieren. ' +
+      'Das aktuell erfasste Spiel bleibt davon unberührt.'),
+    saison.speicherFehler ? h('p', { class: 'warnText' }, `⚠ ${saison.speicherFehler}. Die Saison gilt nur bis zum Neuladen – bitte „Saison exportieren“.`) : null,
+    saison.spiele.length ? liste : h('p', { class: 'placeholder' }, 'Noch keine Spiele geladen.'))));
+  if (!A || !A.ergebnisse.length) return;
+  const n = A.ergebnisse.length, nD2 = A.ergebnisse.filter(R => R.dl.d2).length, nErg = A.ergebnisse.filter(R => R.dl.gegnerErgebnisse).length;
+  const titel = t => `${t} – ${n} ${saisonUI.modus === 'GF' ? 'Großfeld' : 'Kleinfeld'}-Spiel${n === 1 ? '' : 'e'}${situationAktiv() ? ' · nur ' + sitLabel(situation) : ''}`;
+  if (A.Z.unklar.length) root.append(panel('Spielerzuordnung prüfen', h('div', null,
+    h('p', { class: 'hint' }, 'Gleiche Rückennummer mit anderem Namen oder gleicher Name mit anderer Nummer. Auswahl wird pro Gerät gemerkt und mit „Saison exportieren“ gesichert.'),
+    h('table', { class: 'saisonListe' }, h('tbody', null, A.Z.unklar.map(u => h('tr', null,
+      h('td', null, `${u.spiel.datum} ${u.spiel.gegner}`), h('td', null, pLabel(u.p)),
+      h('td', null, selectEl([['neu', 'eigener Spieler'], ...u.kandidaten.map(k => [k.key, `gleicher Spieler wie #${k.nummer} ${k.name}`])],
+        u.gewaehlt || 'neu', v => { saison.zuordnung[u.zk] = v; saison.cache = null; saisonListeSpeichern(); renderSaison(); })))))),
+    Object.keys(saison.zuordnung).length ? h('button', { onclick: () => { saison.zuordnung = {}; saison.cache = null; saisonListeSpeichern(); renderSaison(); } }, 'Manuelle Zuordnungen zurücksetzen') : null)));
+  root.append(
+    panel(titel('Spiele mit Daten'), h('div', { class: 'tableWrap' }, statsTable(SAISON_SPIEL_COLS, A.ergebnisse.map(spielZeile)))),
+    panel(titel('Spieler-Saisontabelle'), h('div', null,
+      h('p', { class: 'hint', style: 'margin:0 0 6px' }, `Summen über alle Spiele, Quoten aus den Summen, unabhängig vom Reihenmodell. Ballbesitzwerte nur aus ${nD2} von ${n} Spielen mit Durchgang 2, ` +
+        `Blocks aus ${nErg} von ${n} Spielen mit Ergebnis der Gegnerschüsse; „/10“ bezieht sich nur auf die Zeit in diesen Spielen.`),
+      h('div', { class: 'tableWrap' }, statsTable(SAISON_SPIELER_COLS({ d2: nD2, erg: nErg }), A.spieler, { group: { F: 'Feldspieler', TW: 'Torhüter' } })))),
+    panel(titel('Reihen-Saisontabelle'), h('div', null,
+      h('p', { class: 'hint', style: 'margin:0 0 6px' }, A.linienGleich ? 'Alle Spiele mit gleichem Reihenmodell und gleichen Einheitennamen – Reihen zusammengefasst.'
+        : 'Die Spiele haben unterschiedliche Reihenmodelle oder Einheitennamen – Reihen bzw. Einheiten daher nur je Spiel.'),
+      h('div', { class: 'tableWrap' }, statsTable(SAISON_LINIEN_COLS, A.linien)))));
+  // Trends
+  if (saisonUI.trendArt === 'reihen' && !LINIEN_TRENDS.has(saisonUI.trend)) saisonUI.trend = 'cfPct';
+  const tr = SAISON_TRENDS.find(t => t[0] === saisonUI.trend) || SAISON_TRENDS[0];
+  const label = R => `${R.datum} ${R.gegner}`;
+  const karten = [];
+  if (saisonUI.trendArt === 'spieler') {
+    for (const s of A.spieler.filter(x => x.group === 'F')) {
+      const punkte = A.ergebnisse.map(R => {
+        const e = s.proSpiel.find(x => x.R === R);
+        if (!e || (tr[4] && !R.dl[tr[4]])) return { label: label(R), v: null };
+        return { label: label(R), v: tr[2](e.r), n: tr[3] ? tr[3](e.r) : null };
+      });
+      karten.push(grafikCanvas((c, o) => zeichneTrend(c, o, { titel: `#${s.nummer} ${s.name}`, punkte, fmt: tr[5] }), 210));
+    }
+  } else if (A.linienGleich) {
+    for (const l of A.linien) {
+      const punkte = A.ergebnisse.map(R => {
+        const x = R.linien.find(y => y.key === l.key);
+        if (!x) return { label: label(R), v: null };
+        const r = { ...x, plusMinus: (x.tore || 0) - (x.gegentore || 0) };
+        return { label: label(R), v: tr[2](r), n: tr[3] ? tr[3](r) : null };
+      });
+      karten.push(grafikCanvas((c, o) => zeichneTrend(c, o, { titel: l.label + (tr[0] === 'plusMinus' ? ' (Tore − Gegentore)' : ''), punkte, fmt: tr[5] }), 210));
+    }
+  }
+  root.append(panel(titel('Trends'), h('div', null,
+    h('div', { class: 'grafikLeiste' },
+      selectEl([['spieler', 'je Spieler'], ['reihen', 'je Reihe / Einheit']], saisonUI.trendArt, v => { saisonUI.trendArt = v; renderSaison(); }),
+      selectEl(SAISON_TRENDS.filter(t => saisonUI.trendArt === 'spieler' || LINIEN_TRENDS.has(t[0])).map(t => [t[0], t[1]]), saisonUI.trend, v => { saisonUI.trend = v; renderSaison(); }),
+      h('span', { class: 'hint' }, `Ein Punkt je Spiel (chronologisch); kleiner grauer Punkt: n < ${KZ.MIN_N}; Lücke: Spiel ohne Einsatz oder Wert nicht erfasst.`)),
+    karten.length ? h('div', { class: 'saisonTrends' }, karten)
+      : h('p', { class: 'placeholder' }, 'Die Reihen unterscheiden sich zwischen den Spielen – Trends je Reihe nicht möglich.'))));
+  // Saison-Schusskarten
+  const mitOrt = A.ergebnisse.filter(R => R.dl.orte).length;
+  const kartenOpts = [['alle', 'alle Schüsse'], ...(A.linienGleich ? A.linien.map(l => ['L:' + l.key, l.label]) : []),
+    ...A.spieler.filter(s => s.group === 'F').map(s => [s.key, `#${s.nummer} ${s.name}`])];
+  if (!kartenOpts.some(o => o[0] === saisonUI.karte)) saisonUI.karte = 'alle';
+  const K = saisonKartenAuswahl(A, saisonUI.karte);
+  root.append(panel(titel('Saison-Schusskarten'), mitOrt ? h('div', null,
+    h('div', { class: 'grafikLeiste' }, selectEl(kartenOpts, saisonUI.karte, v => { saisonUI.karte = v; renderSaison(); }),
+      h('span', { class: 'hint' }, `Schüsse mit Ort aus ${mitOrt} von ${n} Spielen. Spieler: eigene Schüsse als Schütze, Gegnerschüsse mit ihm auf dem Feld.`)),
+    h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' },
+      saisonKarte(K.own, `Unsere Schüsse (${K.own.filter(s => s.geo).length} mit Ort)`, 'dunkel'),
+      saisonKarte(K.opp, `Gegnerschüsse (${K.opp.filter(s => s.geo).length} mit Ort)`, 'dunkel')),
+    karteLegende()) : h('p', { class: 'placeholder' }, 'nicht erfasst – kein Spiel mit Schussorten.')));
+  // Saison-Duo-Matrix
+  const DD = saisonDuoDaten(A);
+  root.append(panel(titel('Saison-Duo-Matrix'), h('div', null,
+    h('div', { class: 'grafikLeiste' }, selectEl(DUO_MASSE, saisonUI.duo, v => { saisonUI.duo = v; renderSaison(); }),
+      h('span', { class: 'hint' }, `Summen über alle Spiele; Paare ab ${Math.round(KZ.DUO_MIN_S / 60)} min gemeinsam in der Saison. ` +
+        (A.linienGleich ? 'Sortiert nach Hauptreihe (meiste Eiszeit).' : 'Sortiert nach Nummer (Reihenmodelle verschieden).'))),
+    A.ergebnisse.some(R => R.duos.length) ? grafikCanvas((c, o) => zeichneDuoMatrix(c, o, { mass: saisonUI.duo, daten: DD }), 900)
+      : h('p', { class: 'placeholder' }, 'nicht erfasst – Duos nur mit erweiterten Kennzahlen.'))));
+}
+
+// ---------- Excel „Saison“ ----------
+async function exportSaisonExcel() {
+  if (!window.ExcelJS) { notice('exceljs.min.js fehlt neben der HTML-Datei – Excel-Export nicht möglich.', 'warn', true); return; }
+  const wb = await buildSaisonWorkbook();
+  const buf = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const a = h('a', { href: URL.createObjectURL(blob), download: saisonDateiname() });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+const saisonDateiname = () => {
+  const mehrereModi = new Set(saison.spiele.map(s => s.prep.game.modus || 'GF')).size > 1;
+  return `VfB_Ulm_Saison_${today()}${mehrereModi ? '_' + saisonUI.modus : ''}_experiment${situationSuffix()}.xlsx`;
+};
+async function buildSaisonWorkbook() {
+  const A = saisonBerechnen();
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'VfB Ulm Video-Tagger'; wb.created = new Date();
+  const n = A.ergebnisse.length, nD2 = A.ergebnisse.filter(R => R.dl.d2).length, nErg = A.ergebnisse.filter(R => R.dl.gegnerErgebnisse).length;
+  const kopf = t => `${t} – Saison, ${n} ${saisonUI.modus === 'GF' ? 'Großfeld' : 'Kleinfeld'}-Spiel${n === 1 ? '' : 'e'}`;
+  const blatt = (name, t, tabellen) => {
+    const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 0, zoomScale: 90 }] });
+    Object.assign(ws.getCell(1, 1), { value: kopf(t), font: xlFont({ bold: true, size: 13 }) });
+    let r = 3;
+    for (const tb of tabellen) r = xlWriteTable(ws, r, tb);
+    const breite = Math.max(...tabellen.map(tb => tb.width || 1));
+    for (let c = 1; c <= breite; c++) ws.getColumn(c).width = c <= 2 ? 22 : 11;
+    return ws;
+  };
+  blatt('Spiele mit Daten', 'Spiele mit Daten', [{ title: 'Spiele (D2 = Ballbesitzketten, Erg. = Ergebnis der Gegnerschüsse, Ort = Schussorte)',
+    cols: SAISON_SPIEL_COLS, rows: A.ergebnisse.map(spielZeile) }]);
+  blatt('Spieler Saison', 'Spieler-Saisontabelle', [{ title: `Summen über alle Spiele; Ballbesitzwerte aus ${nD2} von ${n} Spielen mit Durchgang 2, Blocks aus ${nErg}; „/10“ nur auf die Zeit in diesen Spielen`,
+    cols: SAISON_SPIELER_COLS({ d2: nD2, erg: nErg }), rows: A.spieler, group: { F: 'Feldspieler', TW: 'Torhüter' } }]);
+  blatt('Reihen Saison', 'Reihen-Saisontabelle', [{ title: A.linienGleich ? 'Reihen zusammengefasst (gleiches Reihenmodell und gleiche Einheitennamen)'
+    : 'Reihen bzw. Einheiten je Spiel (Reihenmodelle oder Einheitennamen verschieden)', cols: SAISON_LINIEN_COLS, rows: A.linien }]);
+  // Langformat: je Spiel eine Zeile pro Spieler (leer = nicht erfasst) – für eigene Auswertungen/Pivot
+  const LANG_COLS = [
+    { head: 'Datum', key: 'datum', text: true }, { head: 'Gegner', key: 'gegner', text: true }, { head: 'Spieler', key: 'spieler', text: true },
+    { head: 'Nr', key: 'nummer', text: true }, { head: 'Reihe', key: 'reihe', text: true }, { head: 'Eiszeit', key: 'eiszeit', time: true },
+    { head: 'Einsätze', key: 'einsaetze' }, { head: '+/−', key: 'plusMinus', signed: true }, { head: sitHead('CF'), key: 'cf' }, { head: sitHead('CA'), key: 'ca' },
+    { head: 'Pässe', key: 'paesse' }, { head: 'Fehlpässe', key: 'fehlpaesse' }, { head: 'Ballgewinne', key: 'ballgewinne' }, { head: 'Lose Bälle', key: 'loseBaelle' },
+    { head: 'Ballverluste', key: 'ballverluste' }, { head: 'Schüsse', key: 'schuesse' }, { head: 'Tore', key: 's_tor' }, { head: 'Blocks', key: 'blocks' },
+  ];
+  const lang = [];
+  for (const R of A.ergebnisse) for (const r of R.spieler) {
+    if (!(r.eiszeit > 0)) continue;
+    const k = A.Z.byKey[A.Z.map[R.id + ':' + r.id]];
+    const z = { datum: R.datum, gegner: R.gegner, spieler: k ? `#${k.nummer} ${k.name}` : r.name, nummer: r.nummer, reihe: r.reihe, eiszeit: r.eiszeit,
+      einsaetze: r.einsaetze, plusMinus: r.plusMinus, cf: r.cf, ca: r.ca, blocks: R.dl.gegnerErgebnisse ? r.blocks || 0 : null };
+    for (const f of ['paesse', 'fehlpaesse', 'ballgewinne', 'loseBaelle', 'ballverluste', 'schuesse', 's_tor']) z[f] = R.dl.d2 ? r[f] || 0 : null;
+    lang.push(z);
+  }
+  blatt('Langformat', 'Je Spiel eine Zeile pro Spieler (– = nicht erfasst)', [{ title: 'Langformat', cols: LANG_COLS, rows: lang }]);
+  // Grafiken: Saison-Schusskarten (alle und je Reihe bei gleichem Reihenmodell) und Duo-Matrix, je Block eine Seite
+  const ws = wb.addWorksheet('Grafiken', { views: [{ showGridLines: false }],
+    pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+  Object.assign(ws.getCell(1, 1), { value: kopf('Saison-Grafiken'), font: xlFont({ bold: true, size: 13 }) });
+  let r = 3;
+  const bildVon = c => ({ id: wb.addImage({ base64: c.toDataURL('image/png'), extension: 'png' }), w: parseFloat(c.style.width), h: parseFloat(c.style.height) });
+  if (A.ergebnisse.some(R => R.dl.orte)) {
+    for (const [k, label] of [['alle', 'Alle Schüsse'], ...(A.linienGleich ? A.linien.map(l => ['L:' + l.key, l.label]) : [])]) {
+      const K = saisonKartenAuswahl(A, k);
+      Object.assign(ws.getCell(r, 1), { value: `Saison-Schusskarte: ${label}`, font: xlFont({ bold: true, size: 12 }) });
+      const i1 = bildVon(saisonKarte(K.own, `Unsere Schüsse (${K.own.filter(s => s.geo).length} mit Ort)`, 'druck', 3));
+      const i2 = bildVon(saisonKarte(K.opp, `Gegnerschüsse (${K.opp.filter(s => s.geo).length} mit Ort)`, 'druck', 3));
+      ws.addImage(i1.id, { tl: { col: 0, row: r }, ext: { width: i1.w, height: i1.h } });
+      ws.addImage(i2.id, { tl: { col: 5, row: r }, ext: { width: i2.w, height: i2.h } });
+      r += Math.ceil(Math.max(i1.h, i2.h) / 20) + 2;
+      ws.getRow(r - 1).addPageBreak();
+    }
+  } else { Object.assign(ws.getCell(r, 1), { value: 'Saison-Schusskarten: nicht erfasst (kein Spiel mit Schussorten)', font: xlFont({ italic: true }) }); r += 2; }
+  if (A.ergebnisse.some(R => R.duos.length)) {
+    const DD = saisonDuoDaten(A);
+    for (const [m, label] of DUO_MASSE) {
+      Object.assign(ws.getCell(r, 1), { value: `Saison-Duo-Matrix: ${label} (Paare ab ${Math.round(KZ.DUO_MIN_S / 60)} min gemeinsam)`, font: xlFont({ bold: true, size: 12 }) });
+      const c = h('canvas');
+      zeichneDuoMatrix(c, { breite: 900, stil: 'druck', scale: 2 }, { mass: m, daten: DD });
+      const b = bildVon(c);
+      ws.addImage(b.id, { tl: { col: 0, row: r }, ext: { width: b.w, height: b.h } });
+      r += Math.ceil(b.h / 20) + 2;
+      ws.getRow(r - 1).addPageBreak();
+    }
+  }
+  if (situationAktiv()) markSituationWorkbook(wb);
+  markExperimentWorkbook(wb);
+  return wb;
 }
 
 // Unterreiter „Grafiken“ (Bildschirm). range = Auswertungsbereich inkl. Situation.
@@ -9957,21 +10548,27 @@ function markExperimentWorkbook(wb) {
 }
 
 function setView(v) {
+  if (v === 'saison' && !feat('saison')) v = 'auswertung';
   session.view = v;
   $('setupView').hidden = v !== 'setup';
   $('captureView').hidden = v !== 'erfassung';
   $('statsView').hidden = v !== 'auswertung';
+  $('saisonView').hidden = v !== 'saison';
   for (const b of document.querySelectorAll('.tabs button')) b.classList.toggle('active', b.dataset.view === v);
   closeBench();
   if (v !== 'erfassung') document.body.classList.remove('evOpen');
   if (v === 'erfassung') refreshLive(true); // z. B. ÜZ 2/UZ 2 im Setup befüllt
   if (v === 'setup') renderSetup();
   if (v === 'auswertung') renderStats();
+  if (v === 'saison') renderSaison();
   saveSession();
   layoutPlayer();
 }
 
 function renderAll() {
+  if (fremdesSpiel) return;
+  if (session.view === 'saison' && !feat('saison')) session.view = 'auswertung';
+  if (session.view === 'saison') renderSaison();
   if (session.view === 'setup') renderSetup();
   if (session.view === 'auswertung') renderStats();
   renderEvents();
