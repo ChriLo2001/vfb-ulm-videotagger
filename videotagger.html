@@ -938,6 +938,7 @@ const FEATURES = {
   schichtGrafik:        'experiment', // Schicht-Zeitleiste je Spieler und Punktwolke Schichtlänge vs. Ergebnis
   ballbesitzFluss:      'experiment', // Sankey Start → Pässe → Ende aller eigenen Ketten, Schussquote je Start
   duoMatrix:            'experiment', // Raster aller Feldspieler-Paare: CF % / Plus/Minus / gemeinsame Zeit / Pässe
+  torwartAnsicht:       'experiment', // Unterreiter „Torwart“: Karte, Fangquote je Zone/Schussart, Paradenarten, Gegentore
 };
 
 // Spielfeld je Spielmodus in Metern (Regeln Floorball Deutschland/IFF). Länge und Breite sind pro Spiel
@@ -6476,8 +6477,8 @@ function berichtChecks(out) {
 // ======================================================================
 
 const statsUI = { period: 'gesamt', sub: 'basis', sit: 'gleich', matrixLine: 'alle', netLine: '1', netMode: 'getrennt',
-  karte: { line: 'alle', spieler: '', sit: 'alle', erg: 'alle' }, gv: { mass: 'corsi', bb: false, line: 'alle', flLine: 'alle', duo: 'cf' } };
-const GRAFIK_FEATURES = ['spielverlauf', 'schichtGrafik', 'ballbesitzFluss', 'duoMatrix'];
+  karte: { line: 'alle', spieler: '', sit: 'alle', erg: 'alle' }, gv: { mass: 'corsi', bb: false, line: 'alle', flLine: 'alle', duo: 'cf' }, tw: '' };
+const GRAFIK_FEATURES = ['spielverlauf', 'schichtGrafik', 'ballbesitzFluss', 'duoMatrix', 'torwartAnsicht'];
 const grafikenAktiv = () => GRAFIK_FEATURES.some(feat);
 
 function renderStats() {
@@ -6503,7 +6504,8 @@ function renderStats() {
   if (!feat('erweiterteKennzahlen')) statsUI.netSize = 'kontakte';
   const subs = [['basis', 'Übersicht'], ...(feat('erweiterteKennzahlen') ? [['erweitert', 'Erweiterte Kennzahlen' + expMark('erweiterteKennzahlen')]] : []),
     ...(feat('schussort') ? [['schusskarte', 'Schusskarte' + expMark('schussort')]] : []),
-    ...(grafikenAktiv() ? [['grafiken', 'Grafiken β']] : [])];
+    ...(GRAFIK_FEATURES.filter(f => f !== 'torwartAnsicht').some(feat) ? [['grafiken', 'Grafiken β']] : []),
+    ...(feat('torwartAnsicht') ? [['torwart', 'Torwart' + expMark('torwartAnsicht')]] : [])];
   if (!subs.some(([v]) => v === statsUI.sub)) statsUI.sub = 'basis';
   const subSeg = subs.length < 2 ? null : h('div', { class: 'seg' },
     subs.map(([v, l]) =>
@@ -6560,6 +6562,10 @@ function renderStats() {
   }
   if (statsUI.sub === 'grafiken') {
     root.append(...renderGrafiken(range, pLabel2, st));
+    return;
+  }
+  if (statsUI.sub === 'torwart') {
+    root.append(renderTorwart(range, pLabel2, st));
     return;
   }
   root.append(
@@ -8458,6 +8464,109 @@ function zeichneDuoMatrix(canvas, opts, { st, mass = 'cf' }) {
   return hits;
 }
 
+// Tabelle in eine Grafik zeichnen (Bildschirm und Excel gleich). spalten: [{ t, w, rechts }], zeilen: [{ werte, items, tip, titel, fett, grau, balken }]
+// balken: { anteil, farbe } – kleiner Balken in der letzten Spalte. Rückgabe: { y, hits }
+function zeichneTabelle(ctx, S, x, y, titel, spalten, zeilen, leer) {
+  const hits = [], breite = spalten.reduce((s, c) => s + c.w, 0), zh = 17;
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = S.text; ctx.font = GRAFIK_FONT(12, true); ctx.textAlign = 'left'; ctx.fillText(titel, x, y + 8); y += 20;
+  if (leer) { ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(11); ctx.fillText(leer, x, y + 8); return { y: y + 24, hits }; }
+  const zeile = (werte, fett, farbe) => {
+    let cx = x;
+    werte.forEach((v, j) => {
+      ctx.fillStyle = farbe || S.text; ctx.font = GRAFIK_FONT(11, fett);
+      ctx.textAlign = spalten[j].rechts ? 'right' : 'left';
+      ctx.fillText(String(v), spalten[j].rechts ? cx + spalten[j].w - 4 : cx, y + zh / 2);
+      cx += spalten[j].w;
+    });
+  };
+  zeile(spalten.map(c => c.t), true, S.muted);
+  ctx.strokeStyle = S.gitter; ctx.beginPath(); ctx.moveTo(x, y + zh + 0.5); ctx.lineTo(x + breite, y + zh + 0.5); ctx.stroke();
+  y += zh + 2;
+  for (const z of zeilen) {
+    if (z.balken) { ctx.fillStyle = z.balken.farbe; ctx.globalAlpha = 0.55; ctx.fillRect(x + breite + 6, y + 4, Math.max(1, z.balken.anteil * 120), zh - 8); ctx.globalAlpha = 1; }
+    zeile(z.werte, z.fett, z.grau ? S.muted : null);
+    if (z.items && z.items.length) hits.push({ x0: x, y0: y, x1: x + breite, y1: y + zh, tip: z.tip || z.werte.join(' · '), titel: z.titel, items: z.items });
+    y += zh;
+  }
+  return { y: y + 10, hits };
+}
+
+// Teil 5: Torwart-Ansicht. Nur Gegnerschüsse, während er im Tor stand (Torwart laut Feldbesetzung, nicht „ohne Torwart“).
+// Fangquote = gehalten ÷ (gehalten + Gegentore) wie in der Tabelle „Torhüter“.
+function torwartSchuesse(range, id) {
+  return annotateShots(shotList()).filter(s => s.team === 'gegner' && inR(range, s.time) && (() => {
+    const lu = lineupAt(s.time);
+    return lu.torwart === id && !lu.ohneTorwart;
+  })());
+}
+const PARADE_KURZ = { gefangen: 'G', abprallerUns: 'U', abprallerGegner: 'A', aus: 'X', twVorauswahl: '?', unbekannt: '?', nichtErfasst: '–' };
+const quoteText = (p, n) => n ? `${Math.round(p / n * 100)} %` : '–';
+
+function zeichneTorwart(canvas, opts, { range, id, st }) {
+  const S = GRAFIK_STIL[opts.stil || 'dunkel'], w = opts.breite;
+  const dl = datenlage(), p = findPlayer(id);
+  const alle = torwartSchuesse(range, id);
+  const aufs = alle.filter(s => s.erg === 'tor' || s.erg === 'gehalten');
+  const gehalten = aufs.filter(s => s.erg === 'gehalten'), tore = aufs.filter(s => s.erg === 'tor');
+  const kartenW = 300, rechts = kartenW + 30;
+  // Karte offscreen zeichnen (gleiche Funktion wie die Schusskarten), Paradenart als Buchstabe daneben
+  const off = document.createElement('canvas');
+  const mitOrt = aufs.filter(s => s.geo && s.geo.zone);
+  const kartenHits = drawHalfRink(off, mitOrt, { breite: kartenW, stil: opts.stil === 'druck' ? 'druck' : 'dunkel', scale: opts.scale, titel: `Schüsse aufs Tor mit Ort (${mitOrt.length} von ${aufs.length})` });
+  const offCtx = off.getContext('2d');
+  offCtx.font = GRAFIK_FONT(9, true); offCtx.textAlign = 'left'; offCtx.textBaseline = 'middle'; offCtx.fillStyle = RINK_STIL[opts.stil === 'druck' ? 'druck' : 'dunkel'].text;
+  if (feat('paradenAuto')) for (const hp of kartenHits) if (hp.s.parade && PARADE_KURZ[hp.s.parade]) offCtx.fillText(PARADE_KURZ[hp.s.parade], hp.x + 6, hp.y - 6);
+  const offH = parseFloat(off.style.height);
+  // Tabellen rechts
+  const zonen = !dl.orte ? null : ZONE_DEFS.map(z => { const l = aufs.filter(s => s.geo && s.geo.zone === z.code); return { z, l, g: l.filter(s => s.erg === 'gehalten') }; }).filter(r => r.l.length);
+  const arten = !feat('schussartAuto') ? null : SCHUSSARTEN.filter(a => a.teams.includes('gegner')).map(a => { const l = aufs.filter(s => (s.arten || []).includes(a.code)); return { a, l, g: l.filter(s => s.erg === 'gehalten') }; }).filter(r => r.l.length);
+  const paraden = !(feat('paradenAuto') && dl.d2) ? null : PARADEN.map(pa => ({ pa, l: gehalten.filter(s => s.parade === pa.code) })).filter(r => r.l.length);
+  // Höhe schätzen: Kopf + max(Karte, Tabellen) + Gegentorliste
+  const zh = 17, tabH = n => 20 + zh + 2 + n * zh + 10;
+  const rechtsH = tabH(zonen ? zonen.length + 1 : 1) + tabH(arten ? arten.length + 1 : 1) + tabH(paraden ? paraden.length + 1 : 1);
+  const kopfH = 30, listeH = tabH(Math.max(1, tore.length));
+  const hgt = kopfH + Math.max(offH, rechtsH) + listeH + 10;
+  const ctx = prepCanvas(canvas, w, hgt, opts.scale);
+  if (S.bg) { ctx.fillStyle = S.bg; ctx.fillRect(0, 0, w, hgt); }
+  // Kopf
+  const twZeit = st && st.players[id] ? st.players[id].eiszeit : null;
+  ctx.fillStyle = S.text; ctx.font = GRAFIK_FONT(13, true); ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  const ergOk = dl.gegnerErgebnisse;
+  ctx.fillText(`${p ? pLabel(p) : '?'}${twZeit != null ? ` · im Tor ${fmtTime(twZeit)}` : ''} · Gegnerschüsse ${alle.length} · aufs Tor ${ergOk ? aufs.length : 'nicht erfasst'} · ` +
+    `Paraden ${ergOk ? gehalten.length : '–'} · Gegentore ${tore.length} · Fangquote ${ergOk ? quoteText(gehalten.length, aufs.length) : 'nicht erfasst'}`, 0, 12);
+  ctx.drawImage(off, 0, kopfH, kartenW, offH);
+  const hits = kartenHits.map(hp => ({ x0: hp.x - 7, y0: kopfH + hp.y - 7, x1: hp.x + 7, y1: kopfH + hp.y + 7,
+    tip: `${fmtTime(hp.s.time)} · ${ergLabel(hp.s.erg)} · ${zoneLabel(hp.s.geo.zone)}${hp.s.parade ? ' · ' + paradeLabel(hp.s.parade) : ''}`, titel: `Gegnerschuss ${fmtTime(hp.s.time)}`, items: [{ x: hp.s.x }] }));
+  if (!dl.orte) { ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(11); ctx.textAlign = 'left'; ctx.fillText('Schussorte: nicht erfasst', 8, kopfH + offH / 2); }
+  let y = kopfH;
+  const sp4 = [{ t: '', w: 150 }, { t: 'aufs Tor', w: 60, rechts: true }, { t: 'gehalten', w: 64, rechts: true }, { t: 'Tore', w: 44, rechts: true }, { t: 'Fangquote', w: 92, rechts: true }];
+  const zeileQ = (label, l, g) => ({ werte: [label, l.length, g.length, l.length - g.length, quoteText(g.length, l.length) + (l.length < KZ.MIN_N && feat('stichprobeN') ? ' (n<5)' : '')],
+    grau: l.length < KZ.MIN_N, items: l.map(s => ({ x: s.x })), titel: `${label} – Schüsse aufs Tor` });
+  const t1 = zeichneTabelle(ctx, S, rechts, y, 'Fangquote je Zone', [{ ...sp4[0], t: 'Zone' }, ...sp4.slice(1)],
+    zonen ? [...zonen.map(r => zeileQ(r.z.label, r.l, r.g)), { ...zeileQ('mit Ort', zonen.flatMap(r => r.l), zonen.flatMap(r => r.g)), fett: true }] : [],
+    !ergOk ? 'nicht erfasst (Ergebnis der Gegnerschüsse fehlt)' : !zonen ? 'nicht erfasst (keine Schussorte)' : null);
+  const t2 = zeichneTabelle(ctx, S, rechts, t1.y, 'Fangquote je Schussart (eine Schussart kann mehrfach zutreffen)', [{ ...sp4[0], t: 'Schussart' }, ...sp4.slice(1)],
+    arten ? arten.map(r => zeileQ(r.a.label, r.l, r.g)) : [],
+    !ergOk ? 'nicht erfasst (Ergebnis der Gegnerschüsse fehlt)' : !arten ? 'nicht erfasst (Schussarten aus)' : !arten.length ? 'keine Schüsse aufs Tor' : null);
+  const t3 = zeichneTabelle(ctx, S, rechts, t2.y, `Paradenarten (danach ≤ ${KZ.PARADE_S} s; Buchstabe auf der Karte)`,
+    [{ t: 'Paradenart', w: 250 }, { t: 'Anzahl', w: 60, rechts: true }, { t: 'Anteil', w: 60, rechts: true }],
+    paraden ? paraden.map(r => ({ werte: [`${PARADE_KURZ[r.pa.code] || ''} ${r.pa.label}`, r.l.length, quoteText(r.l.length, gehalten.length)],
+      balken: { anteil: r.l.length / Math.max(1, gehalten.length), farbe: TEAM_FARBE.ulm }, items: paradeClip({ listA: r.l }, { key: 'nA' }), titel: `Paraden: ${r.pa.label}` })) : [],
+    !ergOk ? 'nicht erfasst (Ergebnis der Gegnerschüsse fehlt)' : !paraden ? 'nicht erfasst (Durchgang 2 oder Paradenarten fehlen)' : !paraden.length ? 'keine Paraden' : null);
+  y = Math.max(kopfH + offH, t3.y) + 4;
+  // Gegentore
+  const t4 = zeichneTabelle(ctx, S, 0, y, `Gegentore (${tore.length})`,
+    [{ t: 'Zeit', w: 70 }, { t: 'Stand', w: 50 }, { t: 'Zone', w: 120 }, { t: 'Schussart', w: 300 }, { t: 'Reihe auf dem Feld', w: 200 }],
+    tore.map(s => {
+      const torEv = s.x.torEv || s.ev;
+      const stand = `${events.filter(g => g.typ === 'tor' && g.time <= torEv.time).length}:${events.filter(g => g.typ === 'gegentor' && g.time <= torEv.time).length}`;
+      return { werte: [fmtTime(s.time), stand, s.geo && s.geo.zone ? zoneLabel(s.geo.zone) : 'ohne Ort', (s.arten || []).map(artLabel).join(', ') || '–', reiheZelle(s.time)],
+        items: [{ ev: torEv }], titel: `Gegentor ${fmtTime(s.time)}`, tip: `Gegentor ${fmtTime(s.time)} – Klick spielt die Szene` };
+    }), tore.length ? null : 'keine Gegentore');
+  return [...hits, ...t1.hits, ...t2.hits, ...t3.hits, ...t4.hits];
+}
+
 // Unterreiter „Grafiken“ (Bildschirm). range = Auswertungsbereich inkl. Situation.
 function renderGrafiken(range, pLabel2, st) {
   const out = [];
@@ -8522,6 +8631,21 @@ const SV_LEGENDE = 'Kumulierte Schussversuche VfB (blau, durchgezogen) und Gegne
   'Penalty-Tore als Raute. Hintergrund: Überzahl/Unterzahl, Unterbrechungen schraffiert. Band unten: Reihe auf dem Feld (ÜZ/UZ schraffiert; ' +
   'Blockmodell: V und A). Mit Situationsfilter zählen nur Schüsse der Situation, die übrige Zeit ist ausgegraut.';
 
+// Torhüter mit Zeit im Tor oder Schüssen im Bereich
+const torwartListe = (range, st) => goalies().filter(p => (st.players[p.id] && st.players[p.id].eiszeit > 0) || torwartSchuesse(range, p.id).length);
+const TW_LEGENDE = 'Nur Gegnerschüsse, während er im Tor stand. Karte: Schüsse aufs Tor (Gegentore ★, gehalten ○) mit Ort; Buchstabe = Paradenart ' +
+  '(G gefangen, U Abpraller von uns gesichert, A Abpraller Gegner am Ball, X ins Aus/Unterbrechung, ? unbekannt). Fangquote = gehalten ÷ aufs Tor ' +
+  '(wie Tabelle „Torhüter“). Klick auf Punkt, Tabellenzeile oder Gegentor spielt die Szenen.';
+function renderTorwart(range, pLabel2, st) {
+  const liste = torwartListe(range, st);
+  if (!liste.length) return panel(`Torwart${expMark('torwartAnsicht')} – ${pLabel2}`, h('p', { class: 'placeholder' }, 'Kein Torhüter mit Zeit im Tor in dieser Auswahl.'));
+  if (!liste.some(p => p.id === statsUI.tw)) statsUI.tw = liste[0].id;
+  return panel(`Torwart${expMark('torwartAnsicht')} – ${pLabel2}`, h('div', null,
+    h('div', { class: 'grafikLeiste' }, 'Torhüter: ', selectEl(liste.map(p => [p.id, pLabel(p)]), statsUI.tw, v => { statsUI.tw = v; renderStats(); })),
+    grafikCanvas((c, o) => zeichneTorwart(c, o, { range, id: statsUI.tw, st }), 1000),
+    h('p', { class: 'hint' }, TW_LEGENDE)));
+}
+
 // Excel: alle aktiven Grafiken als Blöcke [{ titel, legende, zeichne, breite }]
 function grafikBloecke(range, st) {
   const out = [];
@@ -8535,6 +8659,8 @@ function grafikBloecke(range, st) {
     zeichne: (c, o) => zeichneBallbesitzFluss(c, o, { range }) });
   if (feat('duoMatrix')) for (const [m, l] of [['cf', 'CF %'], ['pm', 'Plus/Minus']]) out.push({ titel: `Duo-Matrix – ${l}`, legende: DUO_LEGENDE, breite: 900,
     zeichne: (c, o) => zeichneDuoMatrix(c, o, { st, mass: m }) });
+  if (feat('torwartAnsicht')) for (const p of torwartListe(range, st)) out.push({ titel: `Torwart – ${pLabel(p)}`, legende: TW_LEGENDE, breite: 1000,
+    zeichne: (c, o) => zeichneTorwart(c, o, { range, id: p.id, st }) });
   return out;
 }
 
