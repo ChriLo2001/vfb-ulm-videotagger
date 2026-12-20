@@ -5334,10 +5334,12 @@ function computeStats(range = null) {
 // Eiszeit wird an den Bereichsgrenzen abgeschnitten; Ereignisse zählen nach ihrer Zeit,
 // eine Kette nach ihrem Beginn.
 function computeStatsLauf(range = null) {
-  const inRange = t => !range || (t >= range.t0 && t <= range.t1);
+  const inRange = t => inR(range, t);
   let segs = computeSegments();
   if (range) {
     segs = segs.map(s => ({ ...s, t0: Math.max(s.t0, range.t0), t1: Math.min(s.t1, range.t1) })).filter(s => s.t1 > s.t0);
+    // Situationsfilter: nur Zeit mit einer Reihe dieser Situation auf dem Feld
+    if (range.sit) segs = segs.filter(s => sitOf(s.einheiten ? BLOCK_LINE : s.line) === range.sit);
   }
   const P = {};
   const get = id => P[id] || (P[id] = emptyPlayerStats(id));
@@ -5522,6 +5524,34 @@ const SITS = ['gleich', 'uez', 'uz', 'spez'];
 const sitLabel = s => ({ gleich: game.modus === 'KF' ? 'gleiche Stärke' : '5 gegen 5', uez: 'Überzahl', uz: 'Unterzahl', spez: 'Spezial' })[s];
 // Situation aus der Reihe auf dem Feld
 const sitOf = line => (lineDef(line) || {}).sit || 'gleich';
+// Zeitbereich der Auswertung: { t0, t1 } (Drittel) und optional sit (Situationsfilter, Schalter situationsfilter).
+// Mit sit zählt ein Zeitpunkt nur, wenn die Reihe auf dem Feld diese Situation hat (ohne Reihe = gleiche Stärke).
+const inZeit = (range, t) => !range || (t >= range.t0 && t <= range.t1);
+const inR = (range, t) => inZeit(range, t) && (!range || !range.sit || sitAtR(range, t) === range.sit);
+function sitAtR(range, t) {
+  // Zeitleiste der Wechsel (Zeit, Situation), einmal je Bereichsobjekt; Suche: letzter Wechsel mit Zeit ≤ t
+  const tl = range.tl || (range.tl = events.filter(e => e.typ === 'wechsel').map(e => [e.time, sitOf(e.reihe)]));
+  let lo = 0, hi = tl.length - 1, best = -1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (tl[mid][0] <= t) { best = mid; lo = mid + 1; } else hi = mid - 1; }
+  return best < 0 ? 'gleich' : tl[best][1];
+}
+// Situationsfilter (nicht gemerkt: nach dem Neuladen wieder „Alle“)
+let situation = 'alle';
+const SITUATIONEN = ['alle', 'gleich', 'uez', 'uz'];
+const situationAktiv = () => feat('situationsfilter') && situation !== 'alle';
+const situationLabel = s => s === 'alle' ? 'alle Situationen' : sitLabel(s);
+// Bereich mit Situation: ohne Drittel = ganzes Spiel (ganzesSpiel = true)
+function mitSituation(range) {
+  if (!situationAktiv()) return range;
+  return { ...(range || { t0: -Infinity, t1: Infinity, ganzesSpiel: true }), sit: situation };
+}
+// Hauptsituation für Corsi/Fenwick je Spieler: gleiche Stärke, unter dem Filter ÜZ/UZ diese Situation
+const hauptSit = range => range && (range.sit === 'uez' || range.sit === 'uz') ? range.sit : 'gleich';
+const sitKurz = s => s === 'uez' ? 'ÜZ' : s === 'uz' ? 'UZ' : '';
+// Situation der Spalten CF/CA/FA im Tooltip: 5 gegen 5 bzw. unter dem Filter ÜZ/UZ diese
+const sitTitel = () => sitLabel(situationAktiv() ? hauptSit({ sit: situation }) : 'gleich');
+// Spaltenkopf mit Situation, z. B. „CF (ÜZ)“ (nur unter dem Filter ÜZ/UZ)
+const sitHead = head => () => { const s = situationAktiv() ? sitKurz(situation) : ''; return s ? `${head} (${s})` : head; };
 const pctOf = (a, b) => (a + b) ? a / (a + b) : null;
 const perTen = (n, sec) => sec > 0 ? n / (sec / 600) : null;
 const median = list => { if (!list.length) return null; const s = [...list].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
@@ -5611,7 +5641,7 @@ function kontaktLuecken() {
 }
 
 function computeKennzahlen(st, range, fl) {
-  const inRange = t => !range || (t >= range.t0 && t <= range.t1);
+  const inRange = t => inR(range, t);
   const oiv = oIntervals();
   const blankSit = () => Object.fromEntries(SITS.map(s => [s, { cf: 0, ca: 0, aufsTor: 0, geblockt: 0, gf: 0, ga: 0, zeit: 0, ereignisse: [] }]));
   const P = {}, L = {};
@@ -5707,8 +5737,9 @@ function computeKennzahlen(st, range, fl) {
   // Ergebnisse an Spieler- und Reihenzeilen hängen (Hauptwert: gleiche Stärke; Torhüter ohne Corsi)
   for (const [id, k] of Object.entries(P)) {
     const p = st.players[id] || (st.players[id] = emptyPlayerStats(id));
-    const g = k.corsi.gleich, tw = (findPlayer(id) || {}).position === 'TW';
-    Object.assign(p, { cf: tw ? null : g.cf, ca: tw ? null : g.ca, cfPct: tw ? null : pctOf(g.cf, g.ca), cfRel: tw ? null : g.rel,
+    // Situationsfilter ÜZ/UZ: Corsi in dieser Situation; CF % rel. gibt es nur bei gleicher Stärke
+    const hs = hauptSit(range), g = k.corsi[hs], tw = (findPlayer(id) || {}).position === 'TW';
+    Object.assign(p, { cf: tw ? null : g.cf, ca: tw ? null : g.ca, cfPct: tw ? null : pctOf(g.cf, g.ca), cfRel: tw || hs !== 'gleich' ? null : g.rel,
       bbAnteil: p.spielzeit ? k.bbGesch / p.spielzeit : null, bbN: k.bbN || 0,
       konterVerursacht: tw ? null : ((umschalten.konterP[id] || {}).n || 0) });
   }
@@ -5746,7 +5777,7 @@ const oppErg = x => x.tor ? 'tor' : (x.ev.ergebnis || 'unbekannt');
 // Gegnerschüsse nach Ergebnis je Reihe (Reihe wie bei „Gegnerschüsse“ im Reihenvergleich), Blocks je Spieler,
 // On-Field (5 gegen 5) aufs Tor und Fenwick gegen, Torhüter (Paraden, Gegentore). Fenwick = ohne geblockte.
 function computeGegnerschuesse(range, shotsF, shotsA) {
-  const inRange = t => !range || (t >= range.t0 && t <= range.t1);
+  const inRange = t => inR(range, t);
   const L = {}, P = {};
   const team = { tor: 0, gehalten: 0, geblockt: 0, vorbei: 0, unbekannt: 0, ff: 0, fa: 0, ereignisse: [] };
   const gl = k => L[k] || (L[k] = { tor: 0, gehalten: 0, geblockt: 0, vorbei: 0, unbekannt: 0, ff: 0, fa: 0, ereignisse: [] });
@@ -5759,7 +5790,7 @@ function computeGegnerschuesse(range, shotsF, shotsA) {
     for (const o of [team, gl(key)]) { o[erg]++; if (erg !== 'geblockt') o.fa++; o.ereignisse.push(item); }
     if (erg === 'geblockt' && x.ev.blocker) { const b = gp(x.ev.blocker); b.blocks++; b.ereignisse.push({ ...item, block: true }); }
     const lu = lineupAt(x.time);
-    if (sitOf(lu.line) === 'gleich') {
+    if (sitOf(lu.line) === hauptSit(range)) {
       for (const id of lu.slots.map(s => s.id).filter(Boolean)) {
         const p = gp(id);
         if (erg === 'tor' || erg === 'gehalten') p.aufsTorOn++;
@@ -5820,7 +5851,7 @@ function computeSpielstand(st, range, fl, oiv, corsiEv) {
     for (const o of [team[z], gl(line)[z]]) { o[e.fuer ? 'cf' : 'ca']++; o.ereignisse.push(e.x); }
   }
   for (const c of chainsSorted()) {
-    if (range && !(c.tStart >= range.t0 && c.tStart <= range.t1)) continue;
+    if (range && !inR(range, c.tStart)) continue;
     const beteiligt = new Set();
     for (const sl of chainSlices(c)) {
       const z = zustandAt(sl.kontakt), lo = gl(lineAt(sl.kontakt) || '_')[z];
@@ -5840,13 +5871,14 @@ function computeDuos(st, fl, corsiEv) {
   const ids = fieldPlayers().map(p => p.id);
   const joint = {}, solo = {};
   const key = (a, b) => a < b ? a + '|' + b : b + '|' + a;
+  const hs = hauptSit(st.range);
   for (const s of st.segs) {
-    if (sitOf(s.line) !== 'gleich') continue;
+    if (sitOf(s.line) !== hs) continue;
     const est = (s.t1 - s.t0) * fl.of(s.periode);
     const on = s.ids.filter(id => ids.includes(id));
     for (let i = 0; i < on.length; i++) for (let j = i + 1; j < on.length; j++) joint[key(on[i], on[j])] = (joint[key(on[i], on[j])] || 0) + est;
   }
-  const ev = corsiEv.filter(e => e.sit === 'gleich');
+  const ev = corsiEv.filter(e => e.sit === hs);
   const passCount = (a, b) => st.passes.filter(p => (p.from === a && p.to === b) || (p.from === b && p.to === a)).length;
   const out = [];
   for (const [k, zeit] of Object.entries(joint)) {
@@ -5864,9 +5896,9 @@ function computeDuos(st, fl, corsiEv) {
 // Über- und Unterzahl: Anzahl aus Strafen (2, 2+2, 5 min, Matchstrafe zählen je einmal; 10 min nicht),
 // Spielzeit/Schüsse/Tore solange die ÜZ- bzw. UZ-Reihe auf dem Feld steht.
 function computeUeberUnterzahl(st, range, L) {
-  const inRange = t => !range || (t >= range.t0 && t <= range.t1);
+  const inRange = t => inR(range, t);
   const zaehlt = d => ['2', '2+2', '5', 'MS'].includes(String(d));
-  const strafen = events.filter(e => e.typ === 'strafe' && inRange(e.time) && zaehlt(e.dauer));
+  const strafen = events.filter(e => e.typ === 'strafe' && inZeit(range, e.time) && zaehlt(e.dauer)); // Anzahl: unabhängig vom Situationsfilter
   const res = {};
   // ÜZ und ÜZ 2 bzw. UZ und UZ 2 zusammengefasst (Reihen mit derselben Situation laut LINES)
   for (const [key, sit, team] of [['UEZ', 'uez', 'gegner'], ['UZ', 'uz', 'ulm']]) {
@@ -5924,7 +5956,7 @@ function istZweiteChance(c, oiv) {
 }
 
 function computeUmschalten(range, oiv, shotsF, shotsA) {
-  const inRange = t => !range || (t >= range.t0 && t <= range.t1);
+  const inRange = t => inR(range, t);
   const chains = chainsSorted();
   const stopper = events.filter(e => e.typ === 'gegnerschuss' || e.typ === 'gegentor' || e.typ === 'unterbrechung' ||
     (e.typ === 'drittel' && e.art === 'ende'));
@@ -5998,8 +6030,8 @@ function computeUmschalten(range, oiv, shotsF, shotsA) {
 function computeSchichtverlauf(range, fl, shotsF, shotsA) {
   const still = stillstaende();
   const [g1, g2] = KZ.SCHICHTPHASEN_S;
-  const periodNr = range ? (periods().find(p => p.t0 === range.t0) || {}).nummer : null;
-  const shifts = computeShifts().filter(s => !range || s.periode === periodNr);
+  const periodNr = range && !range.ganzesSpiel ? (periods().find(p => p.t0 === range.t0) || {}).nummer : null;
+  const shifts = computeShifts().filter(s => (!range || range.ganzesSpiel || s.periode === periodNr) && (!range || !range.sit || sitOf(isEinheitKey(s.key) ? BLOCK_LINE : s.key) === range.sit));
   const out = {};
   const phaseOf = sec => sec < g1 ? 0 : sec < g2 ? 1 : 2;
   for (const s of shifts) {
@@ -6022,7 +6054,7 @@ function computeSchichtverlauf(range, fl, shotsF, shotsA) {
 
 // Bully-Wert: gewonnen → eigener Schuss ≤ 10 s, verloren → Gegnerschuss ≤ 10 s; Anlass des Bullys
 function computeBullyWert(range, oiv, shotsF, shotsA) {
-  const inRange = t => !range || (t >= range.t0 && t <= range.t1);
+  const inRange = t => inR(range, t);
   const bullys = events.filter(e => e.typ === 'bully');
   const blank = () => ({ g: 0, gSchuss: 0, v: 0, vGegen: 0, ereignisse: [] });
   const P = {}, L = {}, anlass = {}, team = blank();
@@ -6091,20 +6123,23 @@ const PLAYER_COLS = [
   { head: 'Pass %', key: 'passQ', pct: true, n: r => r.paesse + r.fehlpaesse },
   { head: 'Ballverluste', key: 'ballverluste' },
   { head: '+/−', key: 'plusMinus', signed: true },
-  { head: 'CF', key: 'cf', exp: 'erweiterteKennzahlen', title: 'Corsi für (5 gegen 5): eigene Schussversuche, während er auf dem Feld steht' },
-  { head: 'CA', key: 'ca', exp: 'erweiterteKennzahlen', title: 'Corsi gegen (5 gegen 5): Gegnerschüsse + Gegentore, während er auf dem Feld steht' },
-  { head: 'CF %', key: 'cfPct', pct: true, exp: 'erweiterteKennzahlen', n: r => r.cf + r.ca },
-  { head: 'CF % rel.', key: 'cfRel', pp: true, exp: 'erweiterteKennzahlen', n: r => r.cf + r.ca, title: 'CF % mit ihm auf dem Feld − ohne ihn (gleiche Drittel), in Prozentpunkten' },
+  { head: sitHead('CF'), key: 'cf', exp: 'erweiterteKennzahlen', title: () => `Corsi für (${sitTitel()}): eigene Schussversuche, während er auf dem Feld steht` },
+  { head: sitHead('CA'), key: 'ca', exp: 'erweiterteKennzahlen', title: () => `Corsi gegen (${sitTitel()}): Gegnerschüsse + Gegentore, während er auf dem Feld steht` },
+  { head: sitHead('CF %'), key: 'cfPct', pct: true, exp: 'erweiterteKennzahlen', n: r => r.cf + r.ca, title: () => `CF % (${sitTitel()})` },
+  { head: 'CF % rel.', key: 'cfRel', pp: true, exp: 'erweiterteKennzahlen', n: r => r.cf + r.ca,
+    title: () => situationAktiv() && hauptSit({ sit: situation }) !== 'gleich'
+      ? 'CF % rel. gibt es nur bei gleicher Stärke (in Über-/Unterzahl ist die Stärke der Reihen nicht vergleichbar) – daher „–“.'
+      : 'CF % mit ihm auf dem Feld − ohne ihn (gleiche Drittel), in Prozentpunkten' },
   { head: 'Ballbesitz-anteil', key: 'bbAnteil', pct: true, exp: 'erweiterteKennzahlen', n: r => r.bbN,
     title: 'Anteil an Netto-Videozeit, während er auf dem Feld steht (n = Ketten). Stillstand bei Ball im Aus nicht herausgerechnet; exakt erst mit Spieluhr.' },
   { head: 'Konter verursacht', key: 'konterVerursacht', exp: 'erweiterteKennzahlen', title: `Eigene Fehlpässe/Ballverluste, nach denen ≤ ${KZ.KONTER_S} s ein Gegnerschuss/Gegentor folgte` },
   { head: 'Blocks', key: 'blocks', exp: 'gegnerschussErgebnis', title: 'Geblockte Gegnerschüsse mit ihm als Blocker (alle Situationen)' },
   { head: 'Blocks / 10', key: 'blocks10', dec1: true, exp: 'gegnerschussErgebnis', fn: r => r.blocks ? per10(r.blocks, r.spielzeit) : null,
     title: 'Blocks pro 10 min geschätzter Spielzeit' },
-  { head: 'Gegner aufs Tor (Feld)', key: 'gsAufsTorOn', exp: 'gegnerschussErgebnis',
-    title: 'Gegnerschüsse aufs Tor (gehalten + Gegentore), während er auf dem Feld steht (5 gegen 5)' },
-  { head: 'FA (Feld)', key: 'faOn', exp: 'gegnerschussErgebnis',
-    title: 'Fenwick gegen: Gegnerschüsse ohne geblockte (inkl. Gegentore und unbekannte), während er auf dem Feld steht (5 gegen 5)' },
+  { head: sitHead('Gegner aufs Tor (Feld)'), key: 'gsAufsTorOn', exp: 'gegnerschussErgebnis',
+    title: () => `Gegnerschüsse aufs Tor (gehalten + Gegentore), während er auf dem Feld steht (${sitTitel()})` },
+  { head: sitHead('FA (Feld)'), key: 'faOn', exp: 'gegnerschussErgebnis',
+    title: () => `Fenwick gegen: Gegnerschüsse ohne geblockte (inkl. Gegentore und unbekannte), während er auf dem Feld steht (${sitTitel()})` },
   { head: 'Schüsse aus dem Slot', key: 'ortSlot', exp: 'schussort', fn: r => r.ortN ? r.ortSlot || 0 : null, n: r => r.ortN || 0,
     title: 'Eigene Schüsse aus dem Slot (n = eigene Schüsse mit Ort und Angriffsrichtung)' },
   { head: 'Ø Schuss-distanz (m)', key: 'ortDist', dec1: true, exp: 'schussort', fn: r => r.ortN ? r.ortDistSum / r.ortN : null, n: r => r.ortN || 0,
@@ -6259,6 +6294,47 @@ function matrixData(st, lineFilter, fixedOrder) {
   return { order, m, total: passes.length };
 }
 
+// Strafen-Hinweis (nur Hinweis, keine Umdeutung): Nach einer Strafe von 2, 2+2, 5 min oder Matchstrafe sollte in den ersten
+// KZ.STRAFE_PRUEF_S geschätzter Spielzeit (Netto-Video × Faktor des Drittels) die UZ- bzw. ÜZ-Reihe auf dem Feld stehen.
+// Ab KZ.STRAFE_TOLERANZ_S (Video) nach der Strafe; ohne Stillstände; endet am Drittelende und bei 2-min-Strafen mit dem
+// Überzahltor. Kein Hinweis bei 10-min-Strafen und wenn beide Teams gleichzeitig eine Strafe haben.
+function strafenFehler() {
+  const zaehlt = d => ['2', '2+2', '5', 'MS'].includes(String(d));
+  const strafen = events.filter(e => e.typ === 'strafe' && zaehlt(e.dauer));
+  const still = stillstaende(), fl = factorLookup(), tl = {};
+  const inStill = x => still.some(([a, b]) => x >= a && x < b);
+  const out = [];
+  const fenster = s => {
+    const p = periods().find(p => s.time >= p.t0 && s.time <= p.t1);
+    if (!p) return null;
+    const f = fl.of(p.nummer);
+    const endeTor = ['2', '2+2'].includes(String(s.dauer))
+      ? (events.find(e => e.time > s.time && !e.penalty && e.typ === (s.team === 'ulm' ? 'gegentor' : 'tor')) || {}).time : null;
+    let x = s.time, spiel = 0;
+    while (x < p.t1 && spiel < KZ.STRAFE_PRUEF_S) { if (!inStill(x)) spiel += 0.5 * f; x += 0.5; }
+    return { t0: s.time + KZ.STRAFE_TOLERANZ_S, t1: Math.min(x, p.t1, endeTor ?? Infinity) };
+  };
+  const fs = strafen.map(s => ({ s, w: fenster(s) })).filter(o => o.w && o.w.t1 > o.w.t0);
+  for (const { s, w } of fs) {
+    // beide Teams gleichzeitig bestraft (Fenster überschneiden sich): kein Hinweis
+    if (fs.some(o => o.s.team !== s.team && o.w.t0 < w.t1 && w.t0 < o.w.t1)) continue;
+    const soll = s.team === 'ulm' ? 'uz' : 'uez';
+    let erste = null;
+    for (let x = w.t0; x < w.t1; x += 0.5) if (!inStill(x) && sitAtR(tl, x) !== soll) { erste = x; break; }
+    if (erste != null) out.push({ s, t: erste });
+  }
+  return out;
+}
+
+function strafenCheck() {
+  const f = strafenFehler();
+  return f.length
+    ? { ok: false, text: `Strafe aktiv, aber keine ${f.length > 1 ? 'ÜZ-/UZ' : f[0].s.team === 'ulm' ? 'UZ' : 'ÜZ'}-Reihe auf dem Feld? ` +
+        `${f.length} Stelle(n) in den ersten ${KZ.STRAFE_PRUEF_S / 60} min nach einer Strafe (nur Hinweis, nichts wird umgedeutet)${BETA}:`,
+        jumps: f.map(x => ({ t0: x.t, t1: x.t })) }
+    : { ok: true, text: `Nach jeder Strafe steht in den ersten ${KZ.STRAFE_PRUEF_S / 60} min die ÜZ- bzw. UZ-Reihe auf dem Feld${BETA}.` };
+}
+
 function plausibility(st) {
   const out = [];
   const toreD1 = events.filter(e => e.typ === 'tor' && !e.penalty).length; // Penalty-Tore haben keine Kette in Durchgang 2
@@ -6295,6 +6371,9 @@ function plausibility(st) {
   if (ohneBully.length) out.push({ ok: false, text: `${ohneBully.length} Tor(e)/Gegentor(e) ohne Bully innerhalb von 3 min` +
     (feat('autoTorPause') ? ' (Zeit bis zum Anspiel wird dann nicht als Stillstand abgezogen):' : ':'),
     jumps: ohneBully.map(e => ({ t0: e.time, t1: e.time })) });
+
+  // Situationsfilter (Experiment): Strafe aktiv, aber keine ÜZ/UZ-Reihe auf dem Feld?
+  if (feat('situationsfilter')) out.push(strafenCheck());
 
   // Schussort (Experiment): fehlende Orte, fehlende Richtung, Schüsse aus der eigenen Hälfte
   if (feat('schussort')) out.push(...ortChecks());
@@ -6396,11 +6475,15 @@ function renderStats() {
   root.textContent = '';
   const nums = [...new Set(periods().map(p => p.nummer))].sort((a, b) => a - b);
   if (statsUI.period !== 'gesamt' && !nums.includes(statsUI.period)) statsUI.period = 'gesamt';
-  const range = statsUI.period === 'gesamt' ? null : periodRange(statsUI.period);
+  const baseRange = statsUI.period === 'gesamt' ? null : periodRange(statsUI.period);
+  const range = mitSituation(baseRange); // Situationsfilter (Experiment)
   const st = computeStats(range);
   const all = range ? computeStats(null) : st; // Plausibilität immer fürs ganze Spiel
   const usedLines = [...UNIT_KEYS.filter(k => st.lines[k]).map(k => ({ key: k, label: lineLabel(k) })), ...LINES.filter(l => st.lines[l.key])];
-  const pLabel2 = range ? periodLabel(statsUI.period) : 'Gesamt';
+  const pLabel2 = (baseRange ? periodLabel(statsUI.period) : 'Gesamt') + (situationAktiv() ? ` · ${sitLabel(situation)}` : '');
+  const sitSeg = !feat('situationsfilter') ? null : h('div', { class: 'seg', title: 'Situation: wirkt auf alle Tabellen und den Excel-Export. Wird nicht gemerkt.' },
+    ...SITUATIONEN.map(s => h('button', { class: situation === s ? 'active' : null, onclick: () => { situation = s; renderStats(); } },
+      s === 'alle' ? 'Alle' : sitLabel(s))), h('span', { class: 'hint', style: 'margin-left:6px' }, 'Situation' + expMark('situationsfilter')));
 
   const periodSeg = h('div', { class: 'seg' },
     [['gesamt', 'Gesamt'], ...nums.map(n => [n, periodLabel(n)])].map(([v, l]) =>
@@ -6444,13 +6527,17 @@ function renderStats() {
       h('div', { class: 'statsBar' },
         subSeg,
         periodSeg,
+        sitSeg,
         h('span', { class: 'spacer' }),
         h('button', { class: 'primary', onclick: exportExcel }, 'Excel exportieren'),
         h('button', { onclick: exportBackup }, 'JSON exportieren (Rohdaten)')),
       h('p', { class: 'hint', style: 'margin:8px 0 0' },
         `${game.gegner ? 'Gegner: ' + game.gegner + ' · ' : ''}${game.datum} · ${events.length} Ereignisse` +
         (nums.length ? '' : ' · Noch keine Drittel erfasst (Taste D) – nur „Gesamt“ verfügbar.') +
-        (range ? ` · Ansicht: ${pLabel2} (${fmtTime(range.t0)}–${fmtTime(range.t1)}); Ketten zählen zum Drittel ihres Beginns, Eiszeit endet am Drittelende.` : '')),
+        (baseRange ? ` · Ansicht: ${pLabel2} (${fmtTime(baseRange.t0)}–${fmtTime(baseRange.t1)}); Ketten zählen zum Drittel ihres Beginns, Eiszeit endet am Drittelende.` : '') +
+        (situationAktiv() ? ` · Situation „${sitLabel(situation)}“: nur Zeit, in der eine Reihe dieser Situation auf dem Feld steht ` +
+          '(laut erfasster Reihe; ohne Reihe = gleiche Stärke). Ereignisse zählen zu ihrer Zeit, Ketten bei ihrem Beginn, +/− nur Tore in dieser Situation. ' +
+          'Penaltys zählen zu keiner Situation. Gilt auch für den Excel-Export.' : '')),
       quick));
   if (statsUI.sub === 'erweitert') {
     root.append(...renderKennzahlen(st, pLabel2));
@@ -6675,7 +6762,6 @@ function exportPlaylistBat() {
 
 // ---------- Belege (Szenen) zu den Zahlen der Auswertung ----------
 
-const inR = (range, t) => !range || (t >= range.t0 && t <= range.t1);
 const lastOf = c => c.kette[c.kette.length - 1].spieler;
 const chainsWhere = (range, pred) => chainsSorted().filter(c => inR(range, c.tStart) && pred(c));
 
@@ -6737,7 +6823,7 @@ function playerEvidence(st, id, key) {
     case 'plusMinus':
       return goalsWhere(r, e => e.aufDemFeld.includes(id));
     case 'cf': case 'ca': case 'cfPct': case 'cfRel': {
-      const list = x ? x.corsi.gleich.ereignisse : [];
+      const list = x ? x.corsi[hauptSit(st.range)].ereignisse : [];
       return list.filter(e => key === 'cf' ? 'erg' in e : key === 'ca' ? !('erg' in e) : true).map(e => ({ x: e }));
     }
     case 'bbAnteil':
@@ -6866,7 +6952,7 @@ function renderKzDuos(st, out) {
   });
   const clip = (r, col) => {
     switch (col.key) {
-      case 'zeit': return segSpans(st, s => sitOf(s.line) === 'gleich' && s.ids.includes(r.a) && s.ids.includes(r.b), 'gemeinsam auf dem Feld');
+      case 'zeit': return segSpans(st, s => sitOf(s.line) === hauptSit(st.range) && s.ids.includes(r.a) && s.ids.includes(r.b), 'gemeinsam auf dem Feld');
       case 'zus': return r._zus.ereignisse.map(x => ({ x }));
       case 'aOhne': return r._aOhne.ereignisse.map(x => ({ x }));
       case 'bOhne': return r._bOhne.ereignisse.map(x => ({ x }));
@@ -7648,7 +7734,8 @@ function renderSchusskarte(range, pLabel2) {
 }
 
 // Penaltys (Strafschüsse): Übersicht; Penalty-Tore zählen nicht für Plus/Minus, Corsi und die Reihe
-const penaltiesIn = range => events.filter(e => e.typ === 'penalty' && inR(range, e.time));
+// Penaltys gehören zu keiner Situation (unter dem Situationsfilter: keine)
+const penaltiesIn = range => range && range.sit ? [] : events.filter(e => e.typ === 'penalty' && inR(range, e.time));
 function penaltySummary(list) {
   const f = list.filter(p => p.team === 'ulm'), g = list.filter(p => p.team === 'gegner');
   const tore = l => l.filter(p => p.ergebnis === 'tor').length;
@@ -7953,6 +8040,8 @@ function statRowsActive() {
   const rows = XL_STAT_ROWS.filter(x => x[2] !== 'KZ' || (kz && (!x[5] || feat(x[5])))).map(x => x.slice());
   const firstKz = rows.find(x => x[2] === 'KZ');
   if (firstKz) firstKz[0] = 'Kennzahlen' + expMark('kennzahlenExport');
+  // Situationsfilter ÜZ/UZ: CF/CA/CF % in dieser Situation (Bezeichnung mit Situation)
+  for (const x of rows) if (x[2] === 'KZ' && ['CF', 'CA', 'CF %'].includes(x[1])) x[1] = sitHead(x[1])();
   return rows;
 }
 
@@ -8528,7 +8617,7 @@ function buildPassSheet(wb, gesamt, groups) {
   return ws;
 }
 
-function buildEventSheet(wb) {
+function buildEventSheet(wb, range = null) {
   const ws = wb.addWorksheet('Ereignisse', { views: [{ state: 'frozen', ySplit: 1 }] });
   const ps = periods();
   const periodOf = t => { const p = ps.find(p => t >= p.t0 && t <= p.t1); return p ? periodLabel(p.nummer) : ''; };
@@ -8540,6 +8629,7 @@ function buildEventSheet(wb) {
   const mitTor = new Set(erg ? oppAttempts().filter(x => x.tor && x.ev.typ === 'gegnerschuss').map(x => x.ev.id) : []);
   for (const ev of events) {
     if (ev.typ === 'markierung' && !feat('markierungen')) continue; // im Standardmodus nicht exportiert
+    if (range && (!inR(range, ev.time) || ev.typ === 'penalty' || ev.penalty)) continue; // Situationsfilter
     const g = ev.typ === 'gegnerschuss';
     ws.addRow([fmtTime(ev.time, true), Math.round(ev.time * 10) / 10, periodOf(ev.time),
       TYPES[ev.typ].label, describe(ev), reiheZelle(ev.time),
@@ -8563,7 +8653,8 @@ function karteImage(wb, list, titel) {
 // Blöcke: Gesamt, jede normale Reihe mit Eiszeit, ÜZ und UZ zusammengefasst (alle ÜZ- bzw. UZ-Reihen)
 function schusskartenBlocks(gesamt) {
   const ez = keys => keys.reduce((s, k) => s + ((gesamt.lines[k] || {}).eiszeit || 0), 0);
-  const out = [{ label: 'Gesamt', keys: null, eiszeit: Object.values(gesamt.lines).reduce((s, l) => s + (l.eiszeit || 0), 0) }];
+  const out = [{ label: 'Gesamt', keys: null, eiszeit: Object.entries(gesamt.lines).filter(([k]) => !zweitSicht(k)).reduce((s, [, l]) => s + (l.eiszeit || 0), 0) }];
+  for (const k of UNIT_KEYS.filter(k => ez([k]) > 0)) out.push({ label: lineLabel(k), keys: [k], eiszeit: ez([k]) }); // Blockmodell
   for (const l of LINES.filter(l => !l.special && ez([l.key]) > 0)) out.push({ label: l.label, keys: [l.key], eiszeit: ez([l.key]) });
   for (const [sit, label] of [['uez', 'Überzahl (zusammengefasst)'], ['uz', 'Unterzahl (zusammengefasst)']]) {
     const keys = LINES.filter(l => sitOf(l.key) === sit).map(l => l.key);
@@ -8585,10 +8676,10 @@ function buildSchusskartenSheet(wb, gesamt) {
     'aus Sicht des Schützen; links unsere Schüsse, rechts Gegnerschüsse, gleicher Maßstab.', muted);
   put(3, 1, `Nur Schüsse mit Ort und Angriffsrichtung; Reihe = Reihe auf dem Feld beim Schuss (wie im Reihenvergleich). Zonen: Slot ≤ ${ZONEN.SLOT_M} m ` +
     `innerhalb der Torraumbreite · Halbdistanz bis ${ZONEN.DISTANZ_M} m · spitzer Winkel ab ${ZONEN.SPITZ_GRAD}° · Distanz über ${ZONEN.DISTANZ_M} m · eigene Hälfte.`, muted);
-  const list = shotList().filter(s => s.geo && s.geo.zone);
+  const list = shotList().filter(s => s.geo && s.geo.zone && inR(gesamt.range, s.time)); // Situationsfilter: gesamt.range
   let r = 5;
   for (const b of schusskartenBlocks(gesamt)) {
-    const sel = b.keys ? list.filter(s => b.keys.includes(s.line)) : list;
+    const sel = b.keys ? list.filter(s => b.keys.some(k => shotHasLine(s, k))) : list;
     put(r, 1, `${b.label} – Eiszeit ${fmtTime(b.eiszeit)}`, { font: xlFont({ bold: true, size: 13 }) });
     for (let c = 1; c <= 10; c++) ws.getCell(r, c).fill = xlFill(XL.YELLOW);
     const own = sel.filter(s => s.team === 'ulm'), opp = sel.filter(s => s.team === 'gegner');
@@ -8650,7 +8741,7 @@ function buildKombiSheet(wb, blocks) {
   return ws;
 }
 
-function buildShotsSheet(wb) {
+function buildShotsSheet(wb, range = null) {
   const ws = wb.addWorksheet('Schüsse', { views: [{ state: 'frozen', ySplit: 2 }] });
   const ps = periods();
   const periodOf = t => { const p = ps.find(p => t >= p.t0 && t <= p.t1); return p ? periodLabel(p.nummer) : ''; };
@@ -8667,6 +8758,7 @@ function buildShotsSheet(wb) {
   ws.getRow(2).eachCell(c => { c.font = xlFont({ bold: true }); c.fill = xlFill(XL.GREY); });
   const r1 = v => v == null ? '' : Math.round(v * 10) / 10;
   for (const s of annotateShots(shotList())) {
+    if (!inR(range, s.time)) continue; // Situationsfilter
     const g = s.geo && s.geo.zone ? s.geo : null;
     ws.addRow([fmtTime(s.time, true), Math.round(s.time * 10) / 10, periodOf(s.time), s.team === 'ulm' ? 'VfB' : 'Gegner',
       s.line === '_' ? '' : s.lineA ? `${lineLabel(s.lineV || s.line)} + ${lineLabel(s.lineA)}` : lineLabel(s.line), s.team === 'ulm' && s.schuetze ? pl(s.schuetze) : '', ergLabel(s.erg),
@@ -8688,7 +8780,7 @@ async function exportExcel() {
   const buf = await wb.xlsx.writeBuffer();
   const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   const a = h('a', { href: URL.createObjectURL(blob),
-    download: backupFileName().replace(/\.json$/, modus() === 'experiment' ? '_Auswertung_experiment.xlsx' : '_Auswertung.xlsx') });
+    download: backupFileName().replace(/\.json$/, (modus() === 'experiment' ? '_Auswertung_experiment' : '_Auswertung') + situationSuffix() + '.xlsx') });
   document.body.append(a);
   a.click();
   a.remove();
@@ -8699,25 +8791,41 @@ async function buildWorkbook() {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'VfB Ulm Video-Tagger';
   wb.created = new Date();
-  const gesamt = computeStats(null);
+  // Situationsfilter (Experiment): alle Blätter nur für die gewählte Situation
+  const gesamtRange = mitSituation(null);
+  const gesamt = computeStats(gesamtRange);
   const groups = exportGroups(gesamt);
-  const shifts = computeShifts();
+  const shifts = computeShifts().filter(s => !gesamtRange || sitOf(isEinheitKey(s.key) ? BLOCK_LINE : s.key) === gesamtRange.sit);
   buildStatSheet(wb, 'Gesamt', gesamt, groups, shifts);
   const nums = [1, 2, 3, ...(periods().some(p => p.nummer === 4) ? [4] : [])];
   const blocks = [{ label: 'Gesamt', st: gesamt }];
   for (const n of nums) {
     const range = periodRange(n);
-    const st = computeStats(range || EMPTY_RANGE);
+    const st = computeStats(mitSituation(range || EMPTY_RANGE));
     buildStatSheet(wb, periodLabel(n) + (range ? '' : ' (nicht erfasst)'), st, groups, shifts.filter(s => s.periode === n));
     blocks.push({ label: periodLabel(n), st: range ? st : null });
   }
   buildPassSheet(wb, gesamt, groups);
   if (feat('kennzahlenExport')) for (const [name, render, hint] of KZ_SHEETS) buildKzSheet(wb, name, render, hint, blocks);
-  if (feat('schussort')) { buildSchusskartenSheet(wb, gesamt); buildShotsSheet(wb); }
+  if (feat('schussort')) { buildSchusskartenSheet(wb, gesamt); buildShotsSheet(wb, gesamtRange); }
   if (feat('reihenmodelle') && blockModell()) buildKombiSheet(wb, blocks);
-  buildEventSheet(wb);
+  buildEventSheet(wb, gesamtRange);
+  if (gesamtRange) markSituationWorkbook(wb);
   if (modus() === 'experiment') markExperimentWorkbook(wb);
   return wb;
+}
+
+// Situationsfilter: Dateiname-Zusatz und Hinweis oben in jedem Blatt
+const situationSuffix = () => !situationAktiv() ? '' : ({ gleich: '_gleicheStaerke', uez: '_Ueberzahl', uz: '_Unterzahl' })[situation];
+const situationHinweis = () => `Nur ${sitLabel(situation)} (Situationsfilter: Reihe auf dem Feld; Penaltys ausgenommen)`;
+function markSituationWorkbook(wb) {
+  const font = xlFont({ bold: true, color: xlArgb('1F4E79') });
+  wb.eachSheet(ws => {
+    if (ws.name === 'Ereignisse') { Object.assign(ws.getCell(feat('gegnerschussErgebnis') ? 'L1' : 'J1'), { value: situationHinweis(), font }); return; }
+    const a1 = ws.getCell('A1');
+    a1.value = `${a1.value == null ? '' : a1.value} · ${situationHinweis()}`;
+    a1.font = font;
+  });
 }
 
 // Experimentmodus: Hinweis oben in jedem Blatt (rot, fett)
