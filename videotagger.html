@@ -937,6 +937,7 @@ const FEATURES = {
   spielverlauf:         'experiment', // kumulierte Schussversuche, Tore, ÜZ/UZ, Unterbrechungen, Band „Reihe auf dem Feld“
   schichtGrafik:        'experiment', // Schicht-Zeitleiste je Spieler und Punktwolke Schichtlänge vs. Ergebnis
   ballbesitzFluss:      'experiment', // Sankey Start → Pässe → Ende aller eigenen Ketten, Schussquote je Start
+  duoMatrix:            'experiment', // Raster aller Feldspieler-Paare: CF % / Plus/Minus / gemeinsame Zeit / Pässe
 };
 
 // Spielfeld je Spielmodus in Metern (Regeln Floorball Deutschland/IFF). Länge und Breite sind pro Spiel
@@ -6475,8 +6476,8 @@ function berichtChecks(out) {
 // ======================================================================
 
 const statsUI = { period: 'gesamt', sub: 'basis', sit: 'gleich', matrixLine: 'alle', netLine: '1', netMode: 'getrennt',
-  karte: { line: 'alle', spieler: '', sit: 'alle', erg: 'alle' }, gv: { mass: 'corsi', bb: false, line: 'alle', flLine: 'alle' } };
-const GRAFIK_FEATURES = ['spielverlauf', 'schichtGrafik', 'ballbesitzFluss'];
+  karte: { line: 'alle', spieler: '', sit: 'alle', erg: 'alle' }, gv: { mass: 'corsi', bb: false, line: 'alle', flLine: 'alle', duo: 'cf' } };
+const GRAFIK_FEATURES = ['spielverlauf', 'schichtGrafik', 'ballbesitzFluss', 'duoMatrix'];
 const grafikenAktiv = () => GRAFIK_FEATURES.some(feat);
 
 function renderStats() {
@@ -8371,6 +8372,92 @@ function zeichneBallbesitzFluss(canvas, opts, { range, lineFilter = 'alle' }) {
   return hits;
 }
 
+// Teil 4: Duo-Matrix aus der bestehenden Duo-Berechnung (st.kz.duos: Paare ≥ KZ.DUO_MIN_S gemeinsam, Situation wie die
+// Duo-Tabelle). Plus/Minus des Paares: Tore (ohne Penaltys) mit beiden auf dem Feld, in derselben Situation.
+const DUO_MASSE = [['cf', 'CF %'], ['pm', 'Plus/Minus'], ['zeit', 'gemeinsame Zeit'], ['paesse', 'Pässe zwischen beiden']];
+function duoMatrixDaten(st) {
+  const hs = hauptSit(st.range);
+  const rows = schichtDaten(st, 'alle'); // Feldspieler mit Eiszeit, sortiert nach Reihe bzw. Einheit
+  const key = (a, b) => a < b ? a + '|' + b : b + '|' + a;
+  const D = {};
+  for (const d of st.kz.duos) {
+    const tore = goalsWhere(st.range, e => !e.penalty && sitOf(lineAt(e.time)) === hs && (e.aufDemFeld || []).includes(d.a) && (e.aufDemFeld || []).includes(d.b));
+    const pm = tore.reduce((s, t) => s + (t.ev.typ === 'tor' ? 1 : -1), 0);
+    D[key(d.a, d.b)] = { d, cf: pctOf(d.zus.cf, d.zus.ca), pm, tore, zeit: d.zeit, paesse: d.paesse };
+  }
+  return { rows, D, key, hs };
+}
+
+function zeichneDuoMatrix(canvas, opts, { st, mass = 'cf' }) {
+  const S = GRAFIK_STIL[opts.stil || 'dunkel'], w = opts.breite;
+  if (!st.kz || !st.kz.duos) return zeichneNichtErfasst(canvas, opts, 'Duos nur mit erweiterten Kennzahlen');
+  const { rows, D, key, hs } = duoMatrixDaten(st);
+  if (rows.length < 2) return zeichneNichtErfasst(canvas, opts, 'zu wenige Feldspieler in dieser Auswahl');
+  const n = rows.length, labelW = 150, headH = 92, cell = Math.max(22, Math.min(46, Math.floor((w - labelW - 20) / n)));
+  const hgt = headH + n * cell + 34;
+  const ctx = prepCanvas(canvas, w, hgt, opts.scale);
+  if (S.bg) { ctx.fillStyle = S.bg; ctx.fillRect(0, 0, w, hgt); }
+  const werte = Object.values(D);
+  const maxPm = Math.max(1, ...werte.map(v => Math.abs(v.pm)));
+  const maxZeit = Math.max(1, ...werte.map(v => v.zeit)), maxPass = Math.max(1, ...werte.map(v => v.paesse));
+  // Farbe: divergierend um 50 % bzw. 0 (blau = gut für uns, orange = schlecht), sonst sequentiell blau
+  const mix = (hex, a) => { const c = parseInt(hex.slice(1), 16); return `rgba(${c >> 16},${(c >> 8) & 255},${c & 255},${a.toFixed(3)})`; };
+  const farbe = v => {
+    if (mass === 'cf') return v.cf == null ? null : mix(v.cf >= 0.5 ? TEAM_FARBE.ulm : TEAM_FARBE.gegner, Math.min(1, Math.abs(v.cf - 0.5) / 0.25) * 0.85 + 0.08);
+    if (mass === 'pm') return v.pm === 0 ? mix('#888888', 0.18) : mix(v.pm > 0 ? TEAM_FARBE.ulm : TEAM_FARBE.gegner, Math.abs(v.pm) / maxPm * 0.8 + 0.12);
+    if (mass === 'zeit') return mix(TEAM_FARBE.ulm, v.zeit / maxZeit * 0.85 + 0.05);
+    return mix(TEAM_FARBE.ulm, v.paesse / maxPass * 0.85 + 0.05);
+  };
+  const text = v => mass === 'cf' ? (v.cf == null ? '–' : Math.round(v.cf * 100) + '') : mass === 'pm' ? (v.pm > 0 ? '+' + v.pm : String(v.pm))
+    : mass === 'zeit' ? fmtTime(v.zeit) : String(v.paesse);
+  const kurz = r => `#${r.p.nummer} ${lastName(r.p)}`.slice(0, 18);
+  const x0 = labelW, y0 = headH;
+  const hits = [];
+  // Köpfe (Spalten schräg) und Gruppentrennung
+  ctx.font = GRAFIK_FONT(11); ctx.fillStyle = S.text;
+  rows.forEach((r, i) => {
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(kurz(r), x0 - 8, y0 + i * cell + cell / 2);
+    ctx.save(); ctx.translate(x0 + i * cell + cell / 2, y0 - 6); ctx.rotate(-Math.PI / 4); ctx.textAlign = 'left'; ctx.fillText(kurz(r), 0, 0); ctx.restore();
+  });
+  // Zellen
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const cx = x0 + j * cell, cy = y0 + i * cell;
+    if (i === j) { ctx.fillStyle = S.gitter; ctx.fillRect(cx + 1, cy + 1, cell - 2, cell - 2); continue; }
+    const v = D[key(rows[i].id, rows[j].id)];
+    if (!v) { // unter der Mindestzeit: grau, ohne Wert
+      ctx.fillStyle = S.band; ctx.fillRect(cx + 1, cy + 1, cell - 2, cell - 2);
+      continue;
+    }
+    const f = farbe(v);
+    ctx.fillStyle = f || S.band; ctx.fillRect(cx + 1, cy + 1, cell - 2, cell - 2);
+    ctx.fillStyle = S.text; ctx.font = GRAFIK_FONT(cell < 30 ? 9 : 11, true); ctx.fillText(text(v), cx + cell / 2, cy + cell / 2 + 0.5);
+    const a = rows[i].p, b = rows[j].p;
+    const items = mass === 'cf' ? v.d.zus.ereignisse.map(x => ({ x })) : mass === 'pm' ? v.tore
+      : mass === 'zeit' ? segSpans(st, s => sitOf(s.line) === hs && s.ids.includes(a.id) && s.ids.includes(b.id), 'gemeinsam auf dem Feld')
+      : passChainItems(st.range, (x, y) => (x === a.id && y === b.id) || (x === b.id && y === a.id));
+    hits.push({ x0: cx, y0: cy, x1: cx + cell, y1: cy + cell,
+      tip: `${pLabel(a)} + ${pLabel(b)} · gemeinsam ${fmtTime(v.zeit)} · CF ${v.d.zus.cf}:${v.d.zus.ca}${v.cf == null ? '' : ` (${Math.round(v.cf * 100)} %)`} · +/− ${v.pm > 0 ? '+' : ''}${v.pm} · Pässe ${v.paesse}`,
+      titel: `${kurz(rows[i])} + ${kurz(rows[j])} – ${DUO_MASSE.find(m => m[0] === mass)[1]}`, items });
+  }
+  // Gruppenlinien (Reihe/Einheit)
+  ctx.strokeStyle = S.achse; ctx.lineWidth = 1.5;
+  rows.forEach((r, i) => {
+    if (i === 0 || r.haupt === rows[i - 1].haupt) return;
+    ctx.beginPath(); ctx.moveTo(x0, y0 + i * cell); ctx.lineTo(x0 + n * cell, y0 + i * cell); ctx.moveTo(x0 + i * cell, y0); ctx.lineTo(x0 + i * cell, y0 + n * cell); ctx.stroke();
+  });
+  ctx.lineWidth = 1;
+  // Gruppennamen links
+  ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(10, true); ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  rows.forEach((r, i) => { if (i === 0 || r.haupt !== rows[i - 1].haupt) ctx.fillText(lineShort(r.haupt), 4, y0 + i * cell + 2); });
+  // Legende
+  ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(10); ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  const leg = mass === 'cf' ? 'CF % des Paares (Zahl in %): blau > 50 %, orange < 50 %' : mass === 'pm' ? 'Plus/Minus des Paares: blau positiv, orange negativ'
+    : mass === 'zeit' ? 'gemeinsame Zeit (geschätzt), dunkler = mehr' : 'Pässe zwischen beiden (beide Richtungen), dunkler = mehr';
+  ctx.fillText(`${leg} · grau ohne Zahl = unter ${KZ.DUO_MIN_S / 60} min gemeinsam · Situation: ${sitLabel(hs)}`, x0, y0 + n * cell + 10);
+  return hits;
+}
+
 // Unterreiter „Grafiken“ (Bildschirm). range = Auswertungsbereich inkl. Situation.
 function renderGrafiken(range, pLabel2, st) {
   const out = [];
@@ -8410,8 +8497,18 @@ function renderGrafiken(range, pLabel2, st) {
       grafikCanvas((c, o) => zeichneBallbesitzFluss(c, o, { range, lineFilter: g.flLine }), 1100),
       h('p', { class: 'hint' }, FLUSS_LEGENDE))));
   }
+  if (feat('duoMatrix')) {
+    const g = statsUI.gv;
+    out.push(panel(`Duo-Matrix${expMark('duoMatrix')} – ${pLabel2}`, h('div', null,
+      h('div', { class: 'grafikLeiste' }, selectEl(DUO_MASSE, g.duo, v => { g.duo = v; renderStats(); })),
+      grafikCanvas((c, o) => zeichneDuoMatrix(c, o, { st, mass: g.duo }), 900),
+      h('p', { class: 'hint' }, DUO_LEGENDE))));
+  }
   return out;
 }
+const DUO_LEGENDE = `Werte aus der Duo-Tabelle (Erweiterte Kennzahlen): Paare mit mindestens ${KZ.DUO_MIN_S / 60} min gemeinsamer geschätzter Spielzeit ` +
+  'bei gleicher Stärke (mit Situationsfilter Überzahl/Unterzahl: in dieser Situation). Zeilen und Spalten nach Reihe bzw. Einheit sortiert. ' +
+  'Plus/Minus: Tore mit beiden auf dem Feld (ohne Penaltys). Klick spielt die gemeinsamen Schüsse, Tore, Schichten bzw. Pässe.';
 const FLUSS_LEGENDE = 'Alle eigenen Ketten aus Durchgang 2: Start → Anzahl Pässe → Ende. Breite = Anzahl Ketten, Zahl und Anteil am Ausgangsknoten an den Bändern. ' +
   '„Schuss aufs Tor“ = gehalten (Tore eigene Spalte). Kette zählt zum Drittel/zur Situation ihres Beginns, Reihe = Reihe auf dem Feld beim ersten Kontakt. ' +
   'Rechts: Anteil der Ketten mit Schuss je Start. Klick auf ein Band, einen Knoten oder eine Tabellenzeile spielt diese Ketten.';
@@ -8436,6 +8533,8 @@ function grafikBloecke(range, st) {
   }
   if (feat('ballbesitzFluss')) out.push({ titel: 'Ballbesitz-Fluss (alle eigenen Ketten)', legende: FLUSS_LEGENDE, breite: 1000,
     zeichne: (c, o) => zeichneBallbesitzFluss(c, o, { range }) });
+  if (feat('duoMatrix')) for (const [m, l] of [['cf', 'CF %'], ['pm', 'Plus/Minus']]) out.push({ titel: `Duo-Matrix – ${l}`, legende: DUO_LEGENDE, breite: 900,
+    zeichne: (c, o) => zeichneDuoMatrix(c, o, { st, mass: m }) });
   return out;
 }
 
