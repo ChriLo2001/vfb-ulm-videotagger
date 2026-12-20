@@ -936,6 +936,7 @@ const FEATURES = {
   // Update C: Grafiken (Unterreiter „Grafiken“, Excel-Blatt „Grafiken“), alles aus vorhandenen Daten
   spielverlauf:         'experiment', // kumulierte Schussversuche, Tore, ÜZ/UZ, Unterbrechungen, Band „Reihe auf dem Feld“
   schichtGrafik:        'experiment', // Schicht-Zeitleiste je Spieler und Punktwolke Schichtlänge vs. Ergebnis
+  ballbesitzFluss:      'experiment', // Sankey Start → Pässe → Ende aller eigenen Ketten, Schussquote je Start
 };
 
 // Spielfeld je Spielmodus in Metern (Regeln Floorball Deutschland/IFF). Länge und Breite sind pro Spiel
@@ -6474,8 +6475,8 @@ function berichtChecks(out) {
 // ======================================================================
 
 const statsUI = { period: 'gesamt', sub: 'basis', sit: 'gleich', matrixLine: 'alle', netLine: '1', netMode: 'getrennt',
-  karte: { line: 'alle', spieler: '', sit: 'alle', erg: 'alle' }, gv: { mass: 'corsi', bb: false, line: 'alle' } };
-const GRAFIK_FEATURES = ['spielverlauf', 'schichtGrafik'];
+  karte: { line: 'alle', spieler: '', sit: 'alle', erg: 'alle' }, gv: { mass: 'corsi', bb: false, line: 'alle', flLine: 'alle' } };
+const GRAFIK_FEATURES = ['spielverlauf', 'schichtGrafik', 'ballbesitzFluss'];
 const grafikenAktiv = () => GRAFIK_FEATURES.some(feat);
 
 function renderStats() {
@@ -8257,6 +8258,119 @@ function zeichneSchichtPunkte(canvas, opts, { range, lineFilter = 'alle' }) {
   return hits;
 }
 
+// Teil 3: Ballbesitz-Fluss (Sankey) aller eigenen Ketten: Start → Pässe → Ende. Kette zählt zum Bereich ihres Beginns
+// (wie überall); Reihe = Reihe auf dem Feld beim Kettenbeginn (Blockmodell: V- oder A-Einheit).
+const FLUSS_START = [
+  ['ballgewinn', 'Ballgewinn', '#3fae6a'], ['loserBall', 'loser Ball', '#8bc34a'], ['bully', 'Bully', '#9a6ad6'],
+  ['freischlag', 'Freischlag', '#c9a227'], ['torwart', 'Torwart', '#4b8bd6'], ['ohne', 'ohne Start', '#8a8f98'],
+];
+const FLUSS_PAESSE = [['p0', '0 Pässe', '#7d8696'], ['p12', '1–2 Pässe', '#8f98a8'], ['p34', '3–4 Pässe', '#a3abb9'], ['p5', '5+ Pässe', '#b8bfcb']];
+const FLUSS_ENDE = [
+  ['tor', 'Tor', ORT_FARBEN.tor], ['gehalten', 'Schuss aufs Tor', ORT_FARBEN.gehalten], ['geblockt', 'Schuss geblockt', ORT_FARBEN.geblockt],
+  ['vorbei', 'Schuss vorbei', ORT_FARBEN.vorbei], ['schussUnbekannt', 'Schuss (Ergebnis unbekannt)', ORT_FARBEN.unbekannt],
+  ['fehlpass', 'Fehlpass', '#c0504d'], ['ballverlust', 'Ballverlust', '#9c3b38'], ['weggeschlagen', 'weggeschlagen', '#7a7f88'],
+  ['unterbrechung', 'Unterbrechung', '#5f646d'], ['offen', 'offen (ohne Ende)', '#4a4e56'],
+];
+const flussStart = c => FLUSS_START.some(s => s[0] === c.start) ? c.start : 'ohne';
+const flussPaesse = c => { const n = c.kette.length - 1; return n <= 0 ? 'p0' : n <= 2 ? 'p12' : n <= 4 ? 'p34' : 'p5'; };
+const flussEnde = c => !c.ende ? 'offen' : c.ende !== 'schuss' ? c.ende : (c.schussErgebnis || 'schussUnbekannt');
+function kettenDerReihe(range, lineFilter) {
+  return chainsWhere(range, c => {
+    if (lineFilter === 'alle') return true;
+    const lu = lineupAt(c.kette[0].time);
+    return lu.line === lineFilter || (lu.einheiten && (lu.einheiten.v === lineFilter || lu.einheiten.a === lineFilter));
+  });
+}
+
+function zeichneBallbesitzFluss(canvas, opts, { range, lineFilter = 'alle' }) {
+  const S = GRAFIK_STIL[opts.stil || 'dunkel'], w = opts.breite;
+  if (!datenlage().d2) return zeichneNichtErfasst(canvas, opts, 'Durchgang 2 (Ballbesitzketten) fehlt');
+  const ketten = kettenDerReihe(range, lineFilter);
+  if (!ketten.length) return zeichneNichtErfasst(canvas, opts, 'keine Ketten in dieser Auswahl');
+  const N = ketten.length, plotH = 380, pad = { t: 28, b: 14 }, hgt = pad.t + plotH + pad.b;
+  const ctx = prepCanvas(canvas, w, hgt, opts.scale);
+  if (S.bg) { ctx.fillStyle = S.bg; ctx.fillRect(0, 0, w, hgt); }
+  const sankeyW = Math.round(w * 0.7), nodeW = 14;
+  const spalten = [
+    { x: 128, defs: FLUSS_START, of: flussStart, titel: 'Start' },
+    { x: Math.round(sankeyW * 0.5), defs: FLUSS_PAESSE, of: flussPaesse, titel: 'Pässe' },
+    { x: sankeyW - 190, defs: FLUSS_ENDE, of: flussEnde, titel: 'Ende' },
+  ];
+  // Knoten: nur belegte; Höhe ∝ Anzahl Ketten
+  for (const sp of spalten) {
+    sp.nodes = sp.defs.map(([code, label, farbe]) => ({ code, label, farbe, ketten: ketten.filter(c => sp.of(c) === code) })).filter(n => n.ketten.length);
+    const gap = 8, k = (plotH - gap * (sp.nodes.length - 1)) / N;
+    let y = pad.t;
+    for (const n of sp.nodes) { n.y0 = y; n.h = n.ketten.length * k; n.y1 = y + n.h; n.out = n.y0; n.in = n.y0; y = n.y1 + gap; }
+    sp.k = k;
+  }
+  const hits = [];
+  // Bänder (zwischen Spalte i und i+1), Breite = Anzahl Ketten
+  for (let i = 0; i < 2; i++) {
+    const A = spalten[i], B = spalten[i + 1];
+    for (const a of A.nodes) for (const b of B.nodes) {
+      const sel = a.ketten.filter(c => B.of(c) === b.code);
+      if (!sel.length) continue;
+      const th = sel.length * A.k, th2 = sel.length * B.k;
+      const x0 = A.x + nodeW, x1 = B.x, ya = a.out, yb = b.in;
+      a.out += th; b.in += th2;
+      const mx = (x0 + x1) / 2;
+      ctx.beginPath();
+      ctx.moveTo(x0, ya); ctx.bezierCurveTo(mx, ya, mx, yb, x1, yb);
+      ctx.lineTo(x1, yb + th2); ctx.bezierCurveTo(mx, yb + th2, mx, ya + th, x0, ya + th); ctx.closePath();
+      ctx.fillStyle = i === 0 ? a.farbe : b.farbe; ctx.globalAlpha = 0.38; ctx.fill(); ctx.globalAlpha = 1;
+      const pct = Math.round(sel.length / a.ketten.length * 100);
+      if (Math.min(th, th2) >= 11) {
+        ctx.fillStyle = S.text; ctx.font = GRAFIK_FONT(10); ctx.textBaseline = 'middle';
+        // erste Stufe am Start, zweite am Ziel (die Mitte trägt die Knotenbeschriftung)
+        if (i === 0) { ctx.textAlign = 'left'; ctx.fillText(`${sel.length} (${pct} %)`, x0 + 6, ya + th / 2); }
+        else { ctx.textAlign = 'right'; ctx.fillText(`${sel.length} (${pct} %)`, x1 - 6, yb + th2 / 2); }
+      }
+      hits.push({ x0: x0 + 4, y0: Math.min(ya, yb), x1: x1 - 4, y1: Math.max(ya + th, yb + th2),
+        tip: `${a.label} → ${b.label}: ${sel.length} Ketten (${pct} % von ${a.label})`, titel: `Ketten ${a.label} → ${b.label}`, items: sel.map(c => ({ chain: c })) });
+    }
+  }
+  // Knoten und Beschriftung
+  spalten.forEach((sp, i) => {
+    ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(11, true); ctx.textAlign = i === 0 ? 'right' : i === 2 ? 'left' : 'center'; ctx.textBaseline = 'bottom';
+    ctx.fillText(sp.titel, i === 0 ? sp.x + nodeW : i === 2 ? sp.x : sp.x + nodeW / 2, pad.t - 8);
+    for (const n of sp.nodes) {
+      ctx.fillStyle = n.farbe; ctx.fillRect(sp.x, n.y0, nodeW, Math.max(1.5, n.h));
+      const text = `${n.label} ${n.ketten.length} (${Math.round(n.ketten.length / N * 100)} %)`;
+      ctx.fillStyle = S.text; ctx.font = GRAFIK_FONT(11); ctx.textBaseline = 'middle';
+      if (i === 0) { ctx.textAlign = 'right'; ctx.fillText(text, sp.x - 6, n.y0 + n.h / 2); }
+      else if (i === 2) { ctx.textAlign = 'left'; ctx.fillText(text, sp.x + nodeW + 6, n.y0 + n.h / 2); }
+      else { ctx.textAlign = 'center'; ctx.save(); ctx.fillStyle = S.bg || S.rand; const tw = ctx.measureText(text).width; ctx.globalAlpha = 0.75; ctx.fillRect(sp.x + nodeW / 2 - tw / 2 - 3, n.y0 + n.h / 2 - 7, tw + 6, 14); ctx.restore(); ctx.fillText(text, sp.x + nodeW / 2, n.y0 + n.h / 2); }
+      hits.push({ x0: sp.x - 2, y0: n.y0, x1: sp.x + nodeW + 2, y1: Math.max(n.y1, n.y0 + 4), tip: `${n.label}: ${n.ketten.length} Ketten`, titel: `Ketten: ${n.label}`, items: n.ketten.map(c => ({ chain: c })) });
+    }
+  });
+  // Tabelle „Schussquote je Start“ (Anteil Ketten mit Schuss)
+  const tx = sankeyW + 20, cw = [110, 52, 64, 70];
+  let ty = pad.t + 4;
+  ctx.fillStyle = S.text; ctx.font = GRAFIK_FONT(12, true); ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText('Schussquote je Start', tx, ty); ty += 20;
+  const zeile = (werte, fett, farbe) => {
+    let x = tx;
+    werte.forEach((v, j) => { ctx.fillStyle = farbe || S.text; ctx.font = GRAFIK_FONT(11, fett); ctx.textAlign = j ? 'right' : 'left'; ctx.fillText(v, j ? x + cw[j] : x, ty); x += cw[j]; });
+    ty += 18;
+  };
+  zeile(['Start', 'Ketten', 'mit Schuss', 'Quote'], true, S.muted);
+  const zeilen = [...FLUSS_START.map(([code, label]) => ({ label, sel: ketten.filter(c => flussStart(c) === code) })), { label: 'Gesamt', sel: ketten, gesamt: true }];
+  for (const z of zeilen) {
+    if (!z.sel.length) continue;
+    const ms = z.sel.filter(c => c.ende === 'schuss');
+    const q = ms.length / z.sel.length, klein = z.sel.length < KZ.MIN_N && feat('stichprobeN');
+    if (z.gesamt) { ctx.strokeStyle = S.achse; ctx.beginPath(); ctx.moveTo(tx, ty - 9.5); ctx.lineTo(tx + cw.reduce((a, b) => a + b), ty - 9.5); ctx.stroke(); }
+    const y0 = ty - 9;
+    zeile([z.label, String(z.sel.length), String(ms.length), `${Math.round(q * 100)} %${klein ? ' (n<5)' : ''}`], !!z.gesamt, klein ? S.muted : null);
+    hits.push({ x0: tx, y0, x1: tx + cw.reduce((a, b) => a + b), y1: y0 + 18, tip: `${z.label}: ${ms.length} von ${z.sel.length} Ketten mit Schuss`,
+      titel: `Ketten mit Schuss – Start ${z.label}`, items: ms.map(c => ({ chain: c, mode: 'schuss' })) });
+  }
+  ctx.fillStyle = S.muted; ctx.font = GRAFIK_FONT(10); ctx.textAlign = 'left';
+  ctx.fillText(`${N} Ketten · Breite = Anzahl Ketten`, tx, ty + 6);
+  return hits;
+}
+
 // Unterreiter „Grafiken“ (Bildschirm). range = Auswertungsbereich inkl. Situation.
 function renderGrafiken(range, pLabel2, st) {
   const out = [];
@@ -8286,8 +8400,21 @@ function renderGrafiken(range, pLabel2, st) {
       grafikCanvas((c, o) => zeichneSchichtPunkte(c, o, { range, lineFilter: g.line }), 1100),
       h('p', { class: 'hint' }, SP_LEGENDE))));
   }
+  if (feat('ballbesitzFluss')) {
+    const g = statsUI.gv;
+    const keys = [...UNIT_KEYS, ...LINES.map(l => l.key)].filter(k => st.lines[k]);
+    if (g.flLine !== 'alle' && !keys.includes(g.flLine)) g.flLine = 'alle';
+    out.push(panel(`Ballbesitz-Fluss${expMark('ballbesitzFluss')} – ${pLabel2}`, h('div', null,
+      h('div', { class: 'grafikLeiste' }, 'Reihe beim Kettenbeginn: ',
+        selectEl([['alle', 'Alle Reihen'], ...keys.map(k => [k, lineLabel(k)])], g.flLine, v => { g.flLine = v; renderStats(); })),
+      grafikCanvas((c, o) => zeichneBallbesitzFluss(c, o, { range, lineFilter: g.flLine }), 1100),
+      h('p', { class: 'hint' }, FLUSS_LEGENDE))));
+  }
   return out;
 }
+const FLUSS_LEGENDE = 'Alle eigenen Ketten aus Durchgang 2: Start → Anzahl Pässe → Ende. Breite = Anzahl Ketten, Zahl und Anteil am Ausgangsknoten an den Bändern. ' +
+  '„Schuss aufs Tor“ = gehalten (Tore eigene Spalte). Kette zählt zum Drittel/zur Situation ihres Beginns, Reihe = Reihe auf dem Feld beim ersten Kontakt. ' +
+  'Rechts: Anteil der Ketten mit Schuss je Start. Klick auf ein Band, einen Knoten oder eine Tabellenzeile spielt diese Ketten.';
 const SZ_LEGENDE = 'Eine Zeile pro Feldspieler, gruppiert nach seiner Hauptreihe (meiste Eiszeit). Balken = Schicht (Einsatz) in der Farbe der Reihe, ' +
   `dicker Rahmen = länger als ${KZ.SCHICHTPHASEN_S[1]} s, schraffiert = Pause in der Rotation (6er-Gruppe). + Tor, − Gegentor (auf dem Feld, ohne Penaltys). ` +
   'Rechts Eiszeit und Einsätze wie in der Spielertabelle. Klick auf einen Balken spielt die Schicht.';
@@ -8307,6 +8434,8 @@ function grafikBloecke(range, st) {
     out.push({ titel: 'Schicht-Zeitleiste', legende: SZ_LEGENDE, breite: 1000, zeichne: (c, o) => zeichneSchichtZeitleiste(c, o, { st, range }) });
     out.push({ titel: 'Schichtlänge vs. Ergebnis', legende: SP_LEGENDE, breite: 1000, zeichne: (c, o) => zeichneSchichtPunkte(c, o, { range }) });
   }
+  if (feat('ballbesitzFluss')) out.push({ titel: 'Ballbesitz-Fluss (alle eigenen Ketten)', legende: FLUSS_LEGENDE, breite: 1000,
+    zeichne: (c, o) => zeichneBallbesitzFluss(c, o, { range }) });
   return out;
 }
 
