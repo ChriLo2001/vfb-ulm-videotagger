@@ -358,6 +358,38 @@
   .warnText { color: var(--warn); }
   .ortCanvas { display: block; width: 100%; max-width: 640px; margin: 2px auto 0; cursor: crosshair; }
   canvas.grafik { display: block; margin: 4px 0; }
+  /* Spieler-Steckbrief (Experiment) */
+  .steckbrief { margin-top: 10px; }
+  .steckbrief h2 { font-size: 20px; text-transform: none; letter-spacing: 0; color: var(--text); margin: 0 0 6px; }
+  .steckbrief h4 { margin: 10px 0 4px; font-size: 13px; }
+  .sbKopfZeile { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+  .sbKopfFeld span { display: block; font-size: 11px; color: var(--muted); }
+  .sbKopfFeld b { font-size: 15px; }
+  .sbKacheln { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+  .sbKachel { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: var(--panel2); }
+  .sbKachel span { display: block; font-size: 11px; color: var(--muted); }
+  .sbKachel b { font-size: 18px; }
+  .sbKachel small { display: block; font-size: 10px; color: var(--muted); }
+  .sbKachel.kleinN b { color: var(--muted); }
+  .sbMitte { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start; }
+  .sbPartner { min-width: 180px; }
+  .sbMini td { padding: 1px 8px 1px 0; font-size: 12px; }
+  .sbMini td.r { text-align: right; }
+  .sbSzenen { display: flex; flex-wrap: wrap; gap: 4px; }
+  .sbSzene { font-size: 11px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; background: transparent; }
+  #druckBereich { display: none; }
+  @media print {
+    @page { size: A4 portrait; margin: 10mm; }
+    body.druckModus { display: block; height: auto; background: #fff; color: #111; }
+    body.druckModus > *:not(#druckBereich) { display: none !important; }
+    body.druckModus #druckBereich { display: block; }
+    #druckBereich .steckbrief { break-after: page; page-break-after: always; margin: 0; color: #111; }
+    #druckBereich .steckbrief h2 { color: #111; }
+    #druckBereich .hint, #druckBereich .sbKopfFeld span, #druckBereich .sbKachel span, #druckBereich .sbKachel small { color: #555; }
+    #druckBereich .sbKachel { background: #f4f4f4; border-color: #ccc; }
+    #druckBereich .sbKacheln { padding-right: 3px; }
+    #druckBereich .sbSzene { border-color: #ccc; color: #111; }
+  }
   .grafikLeiste { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-bottom: 6px; }
   .ortBtns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
   .ortBtns button { display: inline-flex; gap: 6px; align-items: center; }
@@ -939,6 +971,7 @@ const FEATURES = {
   ballbesitzFluss:      'experiment', // Sankey Start → Pässe → Ende aller eigenen Ketten, Schussquote je Start
   duoMatrix:            'experiment', // Raster aller Feldspieler-Paare: CF % / Plus/Minus / gemeinsame Zeit / Pässe
   torwartAnsicht:       'experiment', // Unterreiter „Torwart“: Karte, Fangquote je Zone/Schussart, Paradenarten, Gegentore
+  steckbrief:           'experiment', // Spieler-Steckbrief (Klick auf den Namen), Druck/PDF eine A4-Seite je Spieler
 };
 
 // Spielfeld je Spielmodus in Metern (Regeln Floorball Deutschland/IFF). Länge und Breite sind pro Spiel
@@ -6106,7 +6139,7 @@ function reiheText(set) {
 
 const PLAYER_COLS = [
   { head: 'Nr', key: 'nummer', text: true },
-  { head: 'Name', key: 'name', text: true },
+  { head: 'Name', key: 'name', text: true, steckbrief: true },
   { head: 'Pos.', key: 'pos', text: true },
   { head: 'Reihe', key: 'reihe', text: true },
   { head: () => feat('spielzeitGeschaetzt') ? 'Eiszeit (Video)' : 'Eiszeit', key: 'eiszeit', time: true,
@@ -6477,7 +6510,7 @@ function berichtChecks(out) {
 // ======================================================================
 
 const statsUI = { period: 'gesamt', sub: 'basis', sit: 'gleich', matrixLine: 'alle', netLine: '1', netMode: 'getrennt',
-  karte: { line: 'alle', spieler: '', sit: 'alle', erg: 'alle' }, gv: { mass: 'corsi', bb: false, line: 'alle', flLine: 'alle', duo: 'cf' }, tw: '' };
+  karte: { line: 'alle', spieler: '', sit: 'alle', erg: 'alle' }, gv: { mass: 'corsi', bb: false, line: 'alle', flLine: 'alle', duo: 'cf' }, tw: '', steckbrief: null };
 const GRAFIK_FEATURES = ['spielverlauf', 'schichtGrafik', 'ballbesitzFluss', 'duoMatrix', 'torwartAnsicht'];
 const grafikenAktiv = () => GRAFIK_FEATURES.some(feat);
 
@@ -6509,7 +6542,7 @@ function renderStats() {
   if (!subs.some(([v]) => v === statsUI.sub)) statsUI.sub = 'basis';
   const subSeg = subs.length < 2 ? null : h('div', { class: 'seg' },
     subs.map(([v, l]) =>
-      h('button', { class: statsUI.sub === v ? 'active' : null, onclick: () => { statsUI.sub = v; renderStats(); } }, l)));
+      h('button', { class: statsUI.sub === v ? 'active' : null, onclick: () => { statsUI.sub = v; statsUI.steckbrief = null; renderStats(); } }, l)));
 
   // Schnellauswahl für Highlight-Clips (gewählter Zeitraum)
   const goalItems = typ => events.filter(e => e.typ === typ && inR(range, e.time)).map(ev => ({ ev }));
@@ -6552,6 +6585,11 @@ function renderStats() {
           '(laut erfasster Reihe; ohne Reihe = gleiche Stärke). Ereignisse zählen zu ihrer Zeit, Ketten bei ihrem Beginn, +/− nur Tore in dieser Situation. ' +
           'Penaltys zählen zu keiner Situation. Gilt auch für den Excel-Export.' : '')),
       quick));
+  if (statsUI.steckbrief && feat('steckbrief') && findPlayer(statsUI.steckbrief)) {
+    root.append(renderSteckbrief(range, st));
+    return;
+  }
+  statsUI.steckbrief = null;
   if (statsUI.sub === 'erweitert') {
     root.append(...renderKennzahlen(st, pLabel2));
     return;
@@ -6570,7 +6608,10 @@ function renderStats() {
   }
   root.append(
     panel('Plausibilitätschecks (ganzes Spiel)', renderChecks(plausibility(all))),
-    panel(`Spieler – ${pLabel2}`, h('div', { class: 'tableWrap' }, renderPlayerTable(st))),
+    panel(`Spieler – ${pLabel2}`, !feat('steckbrief') ? h('div', { class: 'tableWrap' }, renderPlayerTable(st)) : h('div', null,
+      h('div', { class: 'statsBar', style: 'margin-bottom:6px' }, h('span', { class: 'hint' }, 'Klick auf einen Namen öffnet den Spieler-Steckbrief β.'),
+        h('button', { onclick: () => druckeSteckbriefe(playerRows(st).filter(r => r.group === 'F' && r.eiszeit > 0).map(r => r.id), range, st) }, 'Alle Steckbriefe drucken / PDF')),
+      h('div', { class: 'tableWrap' }, renderPlayerTable(st)))),
     panel(`Reihenvergleich – ${pLabel2}`, h('div', { class: 'tableWrap' }, renderLineTable(st))),
     ...(feat('reihenmodelle') && blockModell()
       ? [panel(`Kombinationsmatrix Verteidigung × Angriff${expMark('reihenmodelle')} – ${pLabel2}`, renderKombimatrix(st))] : []),
@@ -7370,6 +7411,8 @@ function statsTable(cols, rows, { total, group, clip } = {}) {
     const v = colValue(c, r);
     const n = colN(c, r, v);
     const klick = clip && (!c.text || c.clipText) && v != null && v !== '' && v !== 0;
+    if (c.steckbrief && feat('steckbrief') && r.group === 'F' && r.id) // Spieler-Steckbrief (Experiment)
+      return h('td', { class: 'l clk', title: 'Klick: Steckbrief öffnen', onclick: () => { statsUI.steckbrief = r.id; renderStats(); $('statsView').scrollTop = 0; } }, fmtCell(c, v));
     return h('td', {
       class: (c.text ? 'l' : '') + (v === 0 ? ' zero' : '') + (klick ? ' clk' : '') + (n != null && n < KZ.MIN_N ? ' kleinN' : ''),
       title: klick ? 'Klick: Szenen abspielen' : n != null && n < KZ.MIN_N ? `kleine Stichprobe (n < ${KZ.MIN_N})` : null,
@@ -8565,6 +8608,147 @@ function zeichneTorwart(canvas, opts, { range, id, st }) {
         items: [{ ev: torEv }], titel: `Gegentor ${fmtTime(s.time)}`, tip: `Gegentor ${fmtTime(s.time)} – Klick spielt die Szene` };
     }), tore.length ? null : 'keine Gegentore');
   return [...hits, ...t1.hits, ...t2.hits, ...t3.hits, ...t4.hits];
+}
+
+// Teil 6: Spieler-Steckbrief (Schalter steckbrief). Zahlen aus derselben Zeile wie die Spielertabelle (playerRows/PLAYER_COLS),
+// Druck als PDF über den Browser (eine A4-Seite hoch je Spieler, eigene Druck-CSS, keine Bedienelemente).
+const STECKBRIEF_KACHELN = [
+  // [Titel, Spalten-Keys (Wert · Zusatz), benötigte Daten]
+  ['Pässe / Pass %', ['paesse', 'passQ'], 'd2'],
+  ['Ballbilanz', ['ballbilanz'], 'd2', 'ballbilanz'],
+  ['Rückeroberungen', ['rueckeroberungen'], 'd2', 'loseBaelle'],
+  ['Schüsse / aufs Tor / Tore', ['schuesse', 'aufsTor', 's_tor'], 'd2'],
+  ['Plus/Minus', ['plusMinus'], null],
+  ['CF % / CF % rel.', ['cfPct', 'cfRel'], null, 'erweiterteKennzahlen'],
+  ['Blocks', ['blocks'], 'gegnerErgebnisse', 'gegnerschussErgebnis'],
+  ['Ballgewinne', ['ballgewinne'], 'd2'],
+];
+const STECKBRIEF_EXTRA_COLS = { aufsTor: { head: 'aufs Tor', key: 'aufsTor', fn: r => (r.s_tor || 0) + (r.s_gehalten || 0) },
+  ballbilanz: { head: 'Ballbilanz', key: 'ballbilanz', signed: true, exp: 'ballbilanz' } };
+const steckbriefCol = key => STECKBRIEF_EXTRA_COLS[key] || PLAYER_COLS.find(c => c.key === key);
+
+// Szenen des Spielers (Sprungmarken): Tore, Schüsse, Fehlpässe, Ballverluste, Blocks
+function steckbriefSzenen(st, id) {
+  const tore = events.filter(e => e.typ === 'tor' && !e.penalty && e.schuetze === id && inR(st.range, e.time)).map(ev => ({ art: 'Tor', item: { ev } }));
+  const schuesse = playerEvidence(st, id, 'schuesse').filter(i => i.chain.schussErgebnis !== 'tor')
+    .map(item => ({ art: 'Schuss ' + (item.chain.schussErgebnis ? ergLabel(item.chain.schussErgebnis) : '(Ergebnis unbekannt)'), item }));
+  const fp = playerEvidence(st, id, 'fehlpaesse').map(item => ({ art: 'Fehlpass', item }));
+  const bv = playerEvidence(st, id, 'ballverluste').map(item => ({ art: 'Ballverlust', item }));
+  const bl = playerEvidence(st, id, 'blocks').map(item => ({ art: 'Block', item }));
+  return [...tore, ...schuesse, ...fp, ...bv, ...bl].map(s => ({ ...s, clip: clipOf(s.item) })).filter(s => s.clip).sort((a, b) => a.clip.t - b.clip.t);
+}
+
+// Eiszeit und CF % je Drittel als kleine Balken (gleiche Zeichnung für Bildschirm und Druck)
+function zeichneDrittelBalken(canvas, opts, { id, drittel }) {
+  const S = GRAFIK_STIL[opts.stil || 'dunkel'], w = opts.breite, zeilenH = 22, hgt = 24 + drittel.length * zeilenH * 2 + 6;
+  const ctx = prepCanvas(canvas, w, hgt, opts.scale);
+  if (S.bg) { ctx.fillStyle = S.bg; ctx.fillRect(0, 0, w, hgt); }
+  ctx.font = GRAFIK_FONT(11, true); ctx.fillStyle = S.text; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText(`Eiszeit und CF % je Drittel (CF: ${sitLabel(hauptSit(drittel.length ? drittel[0].st.range : null))})`, 0, 9);
+  const maxE = Math.max(1, ...drittel.map(d => (d.st.players[id] || {}).eiszeit || 0));
+  const bx = 92, bw = w - bx - 70;
+  let y = 24;
+  for (const d of drittel) {
+    const p = d.st.players[id] || {};
+    const cf = p.cf != null && (p.cf + p.ca) ? p.cf / (p.cf + p.ca) : null;
+    ctx.font = GRAFIK_FONT(10); ctx.fillStyle = S.muted; ctx.textAlign = 'left';
+    ctx.fillText(periodLabel(d.nummer) + ' Eiszeit', 0, y + 7); ctx.fillText(periodLabel(d.nummer) + ' CF %', 0, y + zeilenH + 7);
+    ctx.fillStyle = TEAM_FARBE.ulm; ctx.fillRect(bx, y + 1, (p.eiszeit || 0) / maxE * bw, 12);
+    ctx.strokeStyle = S.gitter; ctx.strokeRect(bx + 0.5, y + zeilenH + 1.5, bw, 11);
+    if (cf != null) { ctx.fillStyle = cf >= 0.5 ? TEAM_FARBE.ulm : TEAM_FARBE.gegner; ctx.fillRect(bx, y + zeilenH + 2, cf * bw, 10); }
+    ctx.strokeStyle = S.achse; ctx.beginPath(); ctx.moveTo(bx + bw / 2 + 0.5, y + zeilenH); ctx.lineTo(bx + bw / 2 + 0.5, y + zeilenH + 14); ctx.stroke();
+    ctx.fillStyle = S.text; ctx.textAlign = 'right';
+    ctx.fillText(fmtTime(p.eiszeit || 0), w, y + 7);
+    ctx.fillText(cf == null ? '–' : `${Math.round(cf * 100)} % (${p.cf}:${p.ca})`, w, y + zeilenH + 7);
+    y += zeilenH * 2;
+  }
+  return [];
+}
+
+// Eine Steckbrief-Seite. stil: 'dunkel' (Bildschirm) oder 'druck'. drittel: [{ nummer, st }] (vorher berechnet)
+function steckbriefSeite(id, st, drittel, stil) {
+  const p = findPlayer(id), dl = datenlage();
+  const row = playerRows(st).find(r => r.id === id) || { ...emptyPlayerStats(id), nummer: p.nummer, name: p.name };
+  const druck = stil === 'druck';
+  const wert = key => { const c = steckbriefCol(key); return c ? fmtCell(c, colValue(c, row)) : '–'; };
+  const kopfFeld = (l, v) => h('div', { class: 'sbKopfFeld' }, h('span', null, l), h('b', null, v));
+  const gespielt = [...new Set(Object.values(st.lineMembers || {}).flat().filter(m => m.id === id).map(m => m.pos).filter(Boolean))];
+  const positionen = (gespielt.length ? gespielt : [p.position].filter(Boolean)).join(', ');
+  const kacheln = STECKBRIEF_KACHELN.filter(k => !k[3] || feat(k[3])).map(([titel, keys, braucht, schalter]) => {
+    const fehlt = braucht && !dl[braucht];
+    const n = keys.map(steckbriefCol).find(c => c && c.n) ? colN(steckbriefCol(keys.find(k => steckbriefCol(k) && steckbriefCol(k).n)), row) : null;
+    return h('div', { class: 'sbKachel' + (n != null && n < KZ.MIN_N ? ' kleinN' : '') },
+      h('span', null, titel + (schalter ? expMark(schalter) : '')),
+      h('b', null, fehlt ? '–' : keys.map(wert).join(' / ')),
+      fehlt ? h('small', null, 'nicht erfasst') : n != null ? h('small', null, `n = ${n}`) : null);
+  });
+  // Schusskarte (eigene Schüsse mit Ort)
+  const eigene = feat('schussort') ? annotateShots(shotList()).filter(s => s.team === 'ulm' && s.schuetze === id && inR(st.range, s.time)) : [];
+  const mitOrt = eigene.filter(s => s.geo && s.geo.zone);
+  const karte = h('canvas', { class: 'sbKarte' });
+  drawHalfRink(karte, mitOrt, { breite: 230, stil: druck ? 'druck' : 'dunkel', scale: druck ? 2 : undefined,
+    titel: dl.orte ? `Eigene Schüsse mit Ort (${mitOrt.length} von ${eigene.length || row.schuesse || 0})` : 'Eigene Schüsse: Schussorte nicht erfasst' });
+  karte.style.width = '230px';
+  // Passpartner
+  const zaehl = (list, f) => Object.entries(list.reduce((o, x) => { const k = f(x); if (k) o[k] = (o[k] || 0) + 1; return o; }, {})).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const an = zaehl(st.passes.filter(x => x.from === id), x => x.to), von = zaehl(st.passes.filter(x => x.to === id), x => x.from);
+  const partner = (titel, list) => h('div', null, h('h4', null, titel),
+    !dl.d2 ? h('p', { class: 'hint' }, 'nicht erfasst') : !list.length ? h('p', { class: 'hint' }, 'keine') :
+      h('table', { class: 'sbMini' }, h('tbody', null, list.map(([pid, n]) => h('tr', null, h('td', null, pl(pid)), h('td', { class: 'r' }, String(n)))))));
+  const balken = h('canvas');
+  zeichneDrittelBalken(balken, { breite: 250, stil: druck ? 'druck' : 'dunkel', scale: druck ? 2 : undefined }, { id, drittel });
+  balken.style.width = '250px';
+  // Szenen
+  const szenen = steckbriefSzenen(st, id), MAX = 36;
+  const szeneEl = s => h(druck ? 'span' : 'button', { class: 'sbSzene', onclick: druck ? null : () => openPlaylist(`${pLabel(p)} – ${s.art} ${fmtTime(s.clip.t)}`, [s.item]),
+    title: druck ? null : 'Szene abspielen' }, `${fmtTime(s.clip.t)} ${s.art}`);
+  return h('section', { class: 'steckbrief' + (druck ? ' druck' : '') },
+    h('div', { class: 'sbKopf' },
+      h('h2', null, `${p.nummer ? '#' + p.nummer + ' ' : ''}${p.name || '(ohne Name)'}`),
+      h('div', { class: 'sbKopfZeile' },
+        kopfFeld('Position(en)', positionen || '–'), kopfFeld('Reihe(n) / Einheit(en)', row.reihe || '–'),
+        kopfFeld('Eiszeit', fmtTime(row.eiszeit)), kopfFeld('Einsätze', String(row.einsaetze)), kopfFeld('Ø Schicht', row.proEinsatz ? fmtTime(row.proEinsatz) : '–'),
+        ...(hatGruppen() ? [kopfFeld('Pausen in der Rotation', String(row.pausen || 0))] : [])),
+      h('p', { class: 'hint' }, `${game.gegner ? 'Gegner: ' + game.gegner + ' · ' : ''}${game.datum} · ${st.range && !st.range.ganzesSpiel ? 'Ausschnitt' : 'Gesamtes Spiel'}` +
+        (situationAktiv() ? ` · nur ${sitLabel(situation)}` : '') + ' · β Experiment')),
+    h('div', { class: 'sbKacheln' }, kacheln),
+    h('div', { class: 'sbMitte' }, karte, h('div', { class: 'sbPartner' }, partner('Top-5 Pässe gespielt an', an), partner('Top-5 Pässe erhalten von', von)), balken),
+    h('div', null, h('h4', null, `Szenen (${szenen.length})`),
+      szenen.length ? h('div', { class: 'sbSzenen' }, szenen.slice(0, MAX).map(szeneEl), szenen.length > MAX ? h('span', { class: 'hint' }, `+ ${szenen.length - MAX} weitere`) : null)
+        : h('p', { class: 'hint' }, 'keine')));
+}
+
+const steckbriefDrittel = range => periods().map(pd => ({ nummer: pd.nummer, st: computeStats(mitSituation(pd)) }))
+  .filter(d => !range || range.ganzesSpiel || d.st.range.t0 === range.t0);
+
+// Ansicht in der Auswertung (statsUI.steckbrief = Spieler-ID)
+function renderSteckbrief(range, st) {
+  const ids = playerRows(st).filter(r => r.group === 'F' && r.eiszeit > 0).map(r => r.id);
+  const i = ids.indexOf(statsUI.steckbrief);
+  const geh = d => { statsUI.steckbrief = ids[(i + d + ids.length) % ids.length]; renderStats(); };
+  return h('section', { class: 'panel' },
+    h('div', { class: 'statsBar' },
+      h('button', { onclick: () => { statsUI.steckbrief = null; renderStats(); } }, '← Spielertabelle'),
+      h('button', { onclick: () => geh(-1), disabled: ids.length < 2 }, '‹ voriger'),
+      selectEl(ids.map(x => [x, pl(x)]), statsUI.steckbrief, v => { statsUI.steckbrief = v; renderStats(); }),
+      h('button', { onclick: () => geh(1), disabled: ids.length < 2 }, 'nächster ›'),
+      h('span', { class: 'spacer' }),
+      h('button', { onclick: () => druckeSteckbriefe([statsUI.steckbrief], range, st) }, 'Drucken / PDF'),
+      h('button', { onclick: () => druckeSteckbriefe(ids, range, st) }, `Alle drucken (${ids.length})`)),
+    steckbriefSeite(statsUI.steckbrief, st, steckbriefDrittel(range), 'dunkel'));
+}
+
+// Druck: eigener Bereich mit hellen Seiten; alles andere ist im Druck ausgeblendet
+function druckeSteckbriefe(ids, range, st) {
+  const drittel = steckbriefDrittel(range);
+  let bereich = $('druckBereich');
+  if (bereich) bereich.remove();
+  bereich = h('div', { id: 'druckBereich' }, ids.map(id => steckbriefSeite(id, st, drittel, 'druck')));
+  document.body.append(bereich);
+  document.body.classList.add('druckModus');
+  const fertig = () => { document.body.classList.remove('druckModus'); bereich.remove(); window.removeEventListener('afterprint', fertig); };
+  window.addEventListener('afterprint', fertig);
+  setTimeout(() => window.print(), 50);
 }
 
 // Unterreiter „Grafiken“ (Bildschirm). range = Auswertungsbereich inkl. Situation.
